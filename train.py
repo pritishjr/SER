@@ -1,4 +1,3 @@
-
 #training our model here:
 
 #importing the DEVICE form config.py
@@ -7,6 +6,7 @@ from config import DEVICE
 import os
 import argparse
 import torch
+from pathlib import Path
 import torch.nn as nn
 from torch.utils.data import DataLoader
 import torch.optim as optim
@@ -15,6 +15,7 @@ from torch.amp import GradScaler
 # from .src.models import FusionModel
 # from .src.data import MultimodalData, collate_fn
 
+#imports fusion_model and the multimodal_data
 from src import *
 
 from tqdm import tqdm
@@ -29,6 +30,11 @@ def parse_args():
     parser.add_argument("--batch_size", type=int, default=1, help="Batch training size.")
     parser.add_argument("--weight_decay", type=float, default=1e-4, help="Weight decay for our AdamW optimizer.")
     parser.add_argument("--save_path", type=str, default='./models/base_model.pth', help="Saving the model (.pth) in a specific directory.")
+    parser.add_argument("--load_path", type=str, default=None, help="Path to load pre-trained weights (for Phase 4).")
+    parser.add_argument("--best_save_path", type=str, default='./models/base_model_best.pth', help="Path to save best validation checkpoint.")
+    
+    parser.add_argument("--use_mask", action="store_true", help="Enable the Walrus Optimizer mask.")
+    parser.add_argument("--mask_path", type=str, default='./optimal_wo_mask.npy', help="Path to the .npy mask file.")
     
     parser.add_argument("--audio_dir", type=str, default='./data/processed/audio', help="Directory of audio data.")
     parser.add_argument("--vid_dir", type=str, default='./data/processed/video', help="Directory of video data.")
@@ -61,13 +67,13 @@ def train(args):
         video_dir=args.vid_dir,
         split='train',
     )
-    
+    pin_memory = DEVICE.type == "cuda"
     training_data_loader = DataLoader(
         training_data,
         batch_size=batch_size,
         collate_fn=collate_fn,
         shuffle=True,
-        pin_memory=True,
+        pin_memory=pin_memory,
         drop_last=True
     )
     
@@ -84,11 +90,21 @@ def train(args):
         batch_size=batch_size,
         collate_fn=collate_fn,
         shuffle=True,
-        pin_memory=True        
+        pin_memory=pin_memory        
     )
     
     #initializing the model:
-    model = FusionModel(num_classes=8, use_wo_mask=False)
+    model = FusionModel(
+        num_classes=8, 
+        use_wo_mask=args.use_mask, 
+        mask_path=args.mask_path if args.use_mask else None
+    )
+
+    # Optional: Load pre-trained weights for fine-tuning
+    if args.load_path and os.path.exists(args.load_path):
+        print(f"Loading pre-trained weights from {args.load_path}...")
+        model.load_state_dict(torch.load(args.load_path, map_location=DEVICE))
+    
     model.to(DEVICE)
     
     #loss and optimizer:
@@ -105,6 +121,11 @@ def train(args):
         device=DEVICE.type,
         enabled=amp_enabled
     )
+
+    # Ensure save directories exist and track best validation
+    Path(args.save_path).parent.mkdir(parents=True, exist_ok=True)
+    Path(args.best_save_path).parent.mkdir(parents=True, exist_ok=True)
+    best_val_acc = float('-inf')
     
     r"""
         TRAINING STAGE    
@@ -233,10 +254,34 @@ def train(args):
             "learning_rate": optimizer.param_groups[0]['lr']
         })
         
+        # Save best checkpoint (validation accuracy)
+        if val_epoch_acc > best_val_acc:
+            best_val_acc = val_epoch_acc
+            torch.save(
+                {
+                    "epoch": epoch + 1,
+                    "model_state_dict": model.state_dict(),
+                    "optimizer_state_dict": optimizer.state_dict(),
+                    "val_accuracy": val_epoch_acc,
+                    "args": vars(args),
+                },
+                args.best_save_path,
+            )
+            print(f"Saved best checkpoint to {args.best_save_path} (val_acc={val_epoch_acc:.4f})")
         
-    #saving the base_model
-    torch.save(model.state_dict(), args.save_path)
-    print(f"Phase 1 Complete! Base model saved to '{args.save_path}'.")
+        
+    #saving the final checkpoint
+    torch.save(
+        {
+            "epoch": epochs,
+            "model_state_dict": model.state_dict(),
+            "optimizer_state_dict": optimizer.state_dict(),
+            "best_val_accuracy": best_val_acc,
+            "args": vars(args),
+        },
+        args.save_path,
+    )
+    print(f"Phase 1 Complete! Base Model saved to '{args.save_path}'.")
     
     pass
 def main():
