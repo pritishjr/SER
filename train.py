@@ -238,7 +238,7 @@ def train(args):
         
         print(f"""
               --- VALIDATION METRICS ---
-              Epoch : {(epoch + 1) / epochs}
+              Epoch : [{(epoch + 1)} / {epochs}]
               Loss : {val_epoch_loss:.4f}
               Accuracy : {val_epoch_acc:.4f}
               """)
