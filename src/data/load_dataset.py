@@ -102,7 +102,7 @@ class MultimodalData(Dataset):
         elif self.split == 'val':
             self.filenames = val_set
         elif self.split == 'test':
-            self.filenames == test_set
+            self.filenames = test_set
         else:
             raise ValueError("Invalid Text entered. Enter one of the following: [train, val, test]")    
         
@@ -180,9 +180,10 @@ def collate_fn(batch):
 
     # 3. Create the Attention Mask for HuBERT
     # 1 means "real audio", 0 means "fake padding zero"
-    attention_masks = torch.zeros_like(padded_audios)
+    # Use an explicit long tensor for the mask to avoid dtype surprises later.
+    attention_masks = torch.zeros((len(audios), padded_audios.shape[1]), dtype=torch.long)
     for i, audio in enumerate(audios):
-        attention_masks[i, :len(audio)] = 1
+        attention_masks[i, : audio.shape[0]] = 1
 
     # 4. Stack the rest (which are already perfectly sized)
     stacked_videos = torch.stack(videos)

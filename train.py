@@ -35,6 +35,7 @@ def parse_args():
     
     parser.add_argument("--use_mask", action="store_true", help="Enable the Walrus Optimizer mask.")
     parser.add_argument("--mask_path", type=str, default='./optimal_wo_mask.npy', help="Path to the .npy mask file.")
+    parser.add_argument("--debug", action="store_true", help="Enable debug prints for a single batch.")
     
     parser.add_argument("--audio_dir", type=str, default='./data/processed/audio', help="Directory of audio data.")
     parser.add_argument("--vid_dir", type=str, default='./data/processed/video', help="Directory of video data.")
@@ -89,7 +90,7 @@ def train(args):
         val_data,
         batch_size=batch_size,
         collate_fn=collate_fn,
-        shuffle=True,
+        shuffle=False,
         pin_memory=pin_memory        
     )
     
@@ -153,6 +154,18 @@ def train(args):
             labels = batch['label'].to(DEVICE, non_blocking = True)
             
             optimizer.zero_grad(set_to_none=True)
+
+            # Debug: show shapes and label stats for the first batch
+            if args.debug and epoch == 0 and loop.n == 0:
+                try:
+                    print("DEBUG BATCH SAMPLE:")
+                    print(" audio.shape:", audio_data.shape)
+                    print(" video.shape:", vid_data.shape)
+                    print(" attention_mask.shape:", attention_mask.shape)
+                    print(" labels:", labels)
+                    print(" labels unique:", torch.unique(labels))
+                except Exception:
+                    pass
             
             #converting the data to 16 float point.
             with torch.autocast(
@@ -232,6 +245,13 @@ def train(args):
                 val_correct += (predicted == labels).sum().item()
                 
                 val_loop.set_postfix(loss=f"{(val_running_loss / (val_loop.n + 1)):.4f}")
+                # Debug: print a few validation batch stats
+                if args.debug and epoch == 0 and val_loop.n < 3:
+                    try:
+                        probs = torch.softmax(logits, dim=1)
+                        print("VAL DEBUG:", "loss=", loss.item(), "labels=", labels.cpu().tolist(), "probs_mean=", probs.mean(dim=0).cpu().numpy())
+                    except Exception:
+                        pass
 
         val_epoch_loss = val_running_loss / len(val_data_loader)
         val_epoch_acc = val_correct / val_total

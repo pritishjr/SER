@@ -77,7 +77,7 @@ class FusionModel(nn.Module):
         
         #implementing the bi-directional cross-atttention layer.
         #for the video features to be attended from the audio frames
-        v2a_autput, _ = self.video_to_audio_attn(
+        v2a_output, _ = self.video_to_audio_attn(
             query = video_seq,
             key = audio_seq,
             value = audio_seq
@@ -90,7 +90,7 @@ class FusionModel(nn.Module):
         )
         
         #pooling:
-        v2a_pooled = v2a_autput.mean(dim=1) #(batch, 768)
+        v2a_pooled = v2a_output.mean(dim=1) #(batch, 768)
         a2v_pooled = a2v_output.mean(dim=1) #(batch, 768)
         
         #concatenating the two vectors: (batch, 1536)
