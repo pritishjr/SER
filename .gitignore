@@ -4,6 +4,8 @@ data/interim/
 settings.json
 test.py
 
+/notebooks/
+
 .vscode
 .DS_Store
 **/.DS_Store
