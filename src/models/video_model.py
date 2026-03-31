@@ -17,11 +17,17 @@ from transformers import logging
 
 class VideoFeatureExtractor(nn.Module):
     
-    def __init__(self, pretrained_model='google/vivit-b-16x2-kinetics400', freeze_layers = 0):
+    def __init__(self, pretrained_model='google/vivit-b-16x2-kinetics400', freeze_layers = 0, gradient_checkpointing=False):
         super(VideoFeatureExtractor, self).__init__()
         
         #initializing the vivit model
         self.vivit = VivitModel.from_pretrained(pretrained_model, use_safetensors=True)
+        # Optionally enable gradient checkpointing to save activation memory
+        if gradient_checkpointing:
+            try:
+                self.vivit.gradient_checkpointing_enable()
+            except Exception:
+                print("Warning: ViViT model does not support gradient checkpointing on this build")
         
         #embeddings chop up the frames into tubeletes(3D)
         for param in self.vivit.embeddings.parameters():

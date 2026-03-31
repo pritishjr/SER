@@ -17,11 +17,17 @@ from transformers import HubertModel
 
 class HuBERTFeatureExtractor(nn.Module):
     
-    def __init__(self, pre_trained_model = 'facebook/hubert-base-ls960', freeze_cnn = True, freeze_layers=0):
+    def __init__(self, pre_trained_model = 'facebook/hubert-base-ls960', freeze_cnn = True, freeze_layers=0, gradient_checkpointing=False):
         super(HuBERTFeatureExtractor, self).__init__()
         
         #loading the model:
         self.hubert = HubertModel.from_pretrained(pre_trained_model, use_safetensors=True)
+        # Optionally enable gradient checkpointing to save activation memory
+        if gradient_checkpointing:
+            try:
+                self.hubert.gradient_checkpointing_enable()
+            except Exception:
+                print("Warning: HuBERT model does not support gradient checkpointing on this build")
         
         #freezing the cnn encoder since the model is already pre-trained.
         if freeze_cnn: 

@@ -40,11 +40,17 @@ class WOMaskedClassifier(nn.Module):
         return self.mlp(optimized_x)
 
 class FusionModel(nn.Module):
-    def __init__(self, num_classes=8, use_wo_mask=False, mask_path=None):
+    def __init__(self, num_classes=8, use_wo_mask=False, mask_path=None,
+                 freeze_audio_cnn=True, freeze_audio_layers=0, freeze_video_layers=0,
+                 gradient_checkpointing=False):
         super(FusionModel, self).__init__()
         
-        self.audio_extractor = HuBERTFeatureExtractor()
-        self.video_extractor = VideoFeatureExtractor()
+        # Initialize feature extractors with optional freezing and checkpointing
+        self.audio_extractor = HuBERTFeatureExtractor(freeze_cnn=freeze_audio_cnn,
+                                                      freeze_layers=freeze_audio_layers,
+                                                      gradient_checkpointing=gradient_checkpointing)
+        self.video_extractor = VideoFeatureExtractor(freeze_layers=freeze_video_layers,
+                                                     gradient_checkpointing=gradient_checkpointing)
         
         #cross-attention layers
         self.audio_to_video_attn = nn.MultiheadAttention(
