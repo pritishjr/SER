@@ -27,7 +27,7 @@ def parse_args():
     parser = argparse.ArgumentParser("Training the Fusion Model:")
     parser.add_argument("--epochs", type=int, default=30, help="Number of epochs.")
     parser.add_argument("--lr", type=float, default=1e-4, help="Learning rate (float).")
-    parser.add_argument("--batch_size", type=int, default=1, help="Batch training size.")
+    parser.add_argument("--batch_size", type=int, default=4, help="Batch training size.")
     parser.add_argument("--weight_decay", type=float, default=1e-4, help="Weight decay for our AdamW optimizer.")
     parser.add_argument("--save_path", type=str, default='./models/base_model.pth', help="Saving the model (.pth) in a specific directory.")
     parser.add_argument("--load_path", type=str, default=None, help="Path to load pre-trained weights (for Phase 4).")
@@ -36,6 +36,11 @@ def parse_args():
     parser.add_argument("--use_mask", action="store_true", help="Enable the Walrus Optimizer mask.")
     parser.add_argument("--mask_path", type=str, default='./optimal_wo_mask.npy', help="Path to the .npy mask file.")
     parser.add_argument("--debug", action="store_true", help="Enable debug prints for a single batch.")
+    parser.add_argument("--accum_steps", type=int, default=1, help="Gradient accumulation steps to reduce memory.")
+    parser.add_argument("--gradient_checkpointing", action="store_true", help="Enable gradient checkpointing on HuBERT/ViViT backbones.")
+    parser.add_argument("--freeze_audio_cnn", action=argparse.BooleanOptionalAction, default=True, help="Freeze HuBERT CNN feature extractor.")
+    parser.add_argument("--freeze_audio_layers", type=int, default=8, help="Number of lower HuBERT transformer layers to freeze.")
+    parser.add_argument("--freeze_video_layers", type=int, default=8, help="Number of ViViT encoder layers to freeze.")
     
     parser.add_argument("--audio_dir", type=str, default='./data/processed/audio', help="Directory of audio data.")
     parser.add_argument("--vid_dir", type=str, default='./data/processed/video', help="Directory of video data.")
@@ -94,11 +99,15 @@ def train(args):
         pin_memory=pin_memory        
     )
     
-    #initializing the model:
+    #initializing the model with optional freezing/checkpointing
     model = FusionModel(
-        num_classes=8, 
-        use_wo_mask=args.use_mask, 
-        mask_path=args.mask_path if args.use_mask else None
+        num_classes=8,
+        use_wo_mask=args.use_mask,
+        mask_path=args.mask_path if args.use_mask else None,
+        freeze_audio_cnn=args.freeze_audio_cnn,
+        freeze_audio_layers=args.freeze_audio_layers,
+        freeze_video_layers=args.freeze_video_layers,
+        gradient_checkpointing=args.gradient_checkpointing,
     )
 
     # Optional: Load pre-trained weights for fine-tuning
@@ -116,8 +125,8 @@ def train(args):
         weight_decay = weight_decay
     )
     
-    #automatic mixed precision (AMP):
-    amp_enabled = DEVICE.type == "cuda" and torch.backends.cudnn.enabled
+    #automatic mixed precision (AMP): prefer AMP whenever CUDA is available
+    amp_enabled = DEVICE.type == "cuda"
     scaler = GradScaler(
         device=DEVICE.type,
         enabled=amp_enabled
@@ -145,15 +154,15 @@ def train(args):
             desc= f"Epoch [{(epoch+1)}/{epochs}]:",
         )
         
-        for batch in loop:
-            
+        # zero grads before accumulation loop
+        optimizer.zero_grad(set_to_none=True)
+        for step, batch in enumerate(loop):
+
             #sending data to gpu for computation
             audio_data = batch['audio'].to(DEVICE, non_blocking = True)
             vid_data = batch['video'].to(DEVICE, non_blocking = True)
             attention_mask = batch['attention_mask'].to(DEVICE, non_blocking = True)
             labels = batch['label'].to(DEVICE, non_blocking = True)
-            
-            optimizer.zero_grad(set_to_none=True)
 
             # Debug: show shapes and label stats for the first batch
             if args.debug and epoch == 0 and loop.n == 0:
@@ -166,34 +175,45 @@ def train(args):
                     print(" labels unique:", torch.unique(labels))
                 except Exception:
                     pass
-            
-            #converting the data to 16 float point.
-            with torch.autocast(
-                device_type=DEVICE.type,
-                dtype=torch.float16,
-                enabled=amp_enabled
-            ):
-                # Update your model's forward pass to accept the HuBERT attention mask
-                logits = model(audio_data, vid_data, audio_attention_mask=attention_mask)
-                loss = criterion(logits, labels)
-        
-            scaler.scale(loss).backward()
-            
-            #gradient clipping:
-            scaler.unscale_(optimizer)
-            torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=1.0)
 
-            # Optimizer Step & Update Scaler
-            scaler.step(optimizer)
-            scaler.update()
+            try:
+                #converting the data to 16 float point.
+                with torch.autocast(
+                    device_type=DEVICE.type,
+                    dtype=torch.float16,
+                    enabled=amp_enabled
+                ):
+                    # Update your model's forward pass to accept the HuBERT attention mask
+                    logits = model(audio_data, vid_data, audio_attention_mask=attention_mask)
+                    loss = criterion(logits, labels)
 
-            # Tracking metrics
-            running_loss += loss.item()
+                # scale loss for accumulation
+                loss = loss / max(1, args.accum_steps)
+                scaler.scale(loss).backward()
+
+                # perform optimizer step when enough grads accumulated
+                if (step + 1) % max(1, args.accum_steps) == 0:
+                    scaler.unscale_(optimizer)
+                    torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=1.0)
+                    scaler.step(optimizer)
+                    scaler.update()
+                    optimizer.zero_grad(set_to_none=True)
+            except RuntimeError as e:
+                if 'out of memory' in str(e).lower():
+                    print('\nCUDA out of memory during forward/backward. Clearing cache and aborting this run.')
+                    try:
+                        torch.cuda.empty_cache()
+                    except Exception:
+                        pass
+                raise
+
+            # Tracking metrics (use unscaled loss for logging)
+            running_loss += loss.item() * max(1, args.accum_steps)
             _, predicted = torch.max(logits, 1)
-            
+
             batch_total = labels.size(0)
             batch_correct = (predicted == labels).sum().item()
-            
+
             training_total += batch_total
             training_correct += batch_correct
 
@@ -264,6 +284,12 @@ def train(args):
               """)
 
         print("Validation done.")
+
+        # Release cached GPU memory to reduce fragmentation between epochs
+        try:
+            torch.cuda.empty_cache()
+        except Exception:
+            pass
 
         wandb.log({
             "epoch": epoch + 1,
