@@ -1,7 +1,6 @@
 data/raw/
 data/processed/
 data/interim/
-notebooks
 settings.json
 test.py
 
@@ -19,5 +18,5 @@ config.py
 .env
 
 wandb
-models
+/models/
 references
