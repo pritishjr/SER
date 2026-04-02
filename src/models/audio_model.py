@@ -38,7 +38,7 @@ class HuBERTFeatureExtractor(nn.Module):
             for param in self.hubert.encoder.layers[:freeze_layers].parameters():
                 param.requires_grad = False
             
-    def forward(self, x, attention_mask=None):
+    def forward(self, x, attention_mask=None, return_sequence=False):
         #the attenction mask is a padding vector that fills the empty time steps with 0 indicating silence and 1 indicating real audio.
         #we need to do this so hubert gets all the 1d waveforms of the same length.
         #attention_mask shape: (batch, time_steps)
@@ -55,6 +55,7 @@ class HuBERTFeatureExtractor(nn.Module):
         last_hidden_state = output.last_hidden_state
         #shape: (batch, time_steps, 768)
         
+        feature_attention_mask = None
         if attention_mask is not None:
             # HuBERT downsamples time resolution in its conv frontend, so we must
             # convert waveform-level attention_mask to feature-level attention_mask.
@@ -70,6 +71,9 @@ class HuBERTFeatureExtractor(nn.Module):
         else:
             # Simple average across time if all clips are the exact same length
             pooled_output = torch.mean(last_hidden_state, dim=1)
+            
+        if return_sequence:
+            return last_hidden_state, feature_attention_mask
             
         return pooled_output # Final Shape: (Batch, 768)    
 
