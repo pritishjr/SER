@@ -42,7 +42,7 @@ def parse_args():
     parser.add_argument("--seed", type=int, default=42, help="Random seed.")
 
     parser.add_argument("--freeze_cnn", action=argparse.BooleanOptionalAction, default=True, help="Freeze HuBERT CNN feature extractor.")
-    parser.add_argument("--freeze_layers", type=int, default=0, help="Number of lower HuBERT transformer layers to freeze.")
+    parser.add_argument("--freeze_layers", type=int, default=8, help="Number of lower HuBERT transformer layers to freeze.")
     parser.add_argument("--dropout", type=float, default=0.3, help="Dropout used in classifier head.")
     parser.add_argument("--num_classes", type=int, default=8, help="Number of emotion classes.")
 
@@ -266,6 +266,12 @@ def train_audio_model(args):
             )
             print(f"Saved best checkpoint to {args.best_save_path} (val_acc={val_acc:.4f})")
 
+    # Construct final save path with the specified naming convention
+    lr_str = str(args.lr).replace('e-0', 'e-')
+    wd_str = str(args.weight_decay).replace('e-0', 'e-')
+    final_save_path = f"./models/final_{args.batch_size}_{args.epochs}_{lr_str}_{wd_str}.pth"
+    
+    Path(final_save_path).parent.mkdir(parents=True, exist_ok=True)
     torch.save(
         {
             "epoch": args.epochs,
@@ -274,9 +280,9 @@ def train_audio_model(args):
             "best_val_accuracy": best_val_acc,
             "args": vars(args),
         },
-        args.save_path,
+        final_save_path,
     )
-    print(f"Saved final checkpoint to {args.save_path}")
+    print(f"Saved final checkpoint to {final_save_path}")
 
     if args.wandb:
         wandb.finish()

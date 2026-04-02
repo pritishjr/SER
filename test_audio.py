@@ -10,6 +10,8 @@ import torch
 import torch.nn as nn
 from torch.utils.data import DataLoader
 from tqdm import tqdm
+from sklearn.metrics import matthews_corrcoef
+import numpy as np
 
 from config import DEVICE
 from src.data.audio_testing_musan import build_noisy_dataset
@@ -93,10 +95,20 @@ def compute_classwise_metrics(confusion_matrix):
     macro_f1 = f1.mean()
     weighted_f1 = (f1 * support).sum() / total
 
+    #to calculate MCC
+    s = total
+    c = tp.sum()
+    pk = pred_total
+    tk = support
+    numerator = c * s - torch.dot(pk, tk)
+    denominator = torch.sqrt((s**2 - torch.dot(pk, pk)) * (s**2 - torch.dot(tk, tk)))
+    mcc = numerator / denominator.clamp_min(1e-12)
+
     return {
         "accuracy": accuracy.item(),
         "macro_f1": macro_f1.item(),
         "weighted_f1": weighted_f1.item(),
+        "mcc": mcc.item(),
         "precision": precision,
         "recall": recall,
         "f1": f1,
@@ -185,6 +197,7 @@ def maybe_save_snr_comparison(path, comparison_rows):
                 "accuracy",
                 "macro_f1",
                 "weighted_f1",
+                "mcc",
                 "num_samples",
                 "audio_dir",
             ],
@@ -308,6 +321,7 @@ def main():
                     "accuracy": float(metrics["accuracy"]),
                     "macro_f1": float(metrics["macro_f1"]),
                     "weighted_f1": float(metrics["weighted_f1"]),
+                    "mcc": float(metrics["mcc"]),
                     "num_samples": num_samples,
                     "audio_dir": str(snr_audio_dir),
                 }
