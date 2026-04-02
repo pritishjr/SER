@@ -28,9 +28,12 @@ class WOMaskedClassifier(nn.Module):
 
     def load_optimal_mask(self, mask_path):
         #if there is a mask path then we load it in here
+        if not os.path.exists(mask_path):
+            print(f"Warning: mask_path {mask_path} does not exist. Using default mask.")
+            return
         numpy_mask = np.load(mask_path)
-        #convert it to tensor
-        mask_tensor = torch.tensor(numpy_mask, dtype=torch.float32)
+        #convert it to tensor efficiently
+        mask_tensor = torch.from_numpy(numpy_mask).float()
         self.wo_mask.copy_(mask_tensor) #creating a copy
         
         print(f"Loaded WO Mask! Active features: {int(mask_tensor.sum().item())}/{self.wo_mask.shape[0]}")
@@ -42,7 +45,7 @@ class WOMaskedClassifier(nn.Module):
 class FusionModel(nn.Module):
     def __init__(self, num_classes=8, use_wo_mask=False, mask_path=None,
                  freeze_audio_cnn=True, freeze_audio_layers=0, freeze_video_layers=0,
-                 gradient_checkpointing=False):
+                 gradient_checkpointing=False, attn_dropout=0.1, classifier_dropout=0.4):
         super(FusionModel, self).__init__()
         
         # Initialize feature extractors with optional freezing and checkpointing
@@ -57,14 +60,19 @@ class FusionModel(nn.Module):
             embed_dim=768,
             num_heads=8,
             batch_first=True,
+            dropout=attn_dropout
         )
         self.video_to_audio_attn = nn.MultiheadAttention(
             embed_dim=768,
             num_heads=8,
             batch_first=True,
+            dropout=attn_dropout
         )
         #concatenated vector = 1536 dim
         self.classifier = WOMaskedClassifier(input_dim=1536, num_classes=num_classes)
+        # Apply the specific dropout from constructor if desired, but WOMaskedClassifier already has 0.4 hardcoded.
+        # Let's update its mlp to use the parameter instead for better flexibility.
+        self.classifier.mlp[3] = nn.Dropout(classifier_dropout)
         
         if use_wo_mask and mask_path is not None:
             self.classifier.load_optimal_mask(mask_path)
@@ -72,32 +80,48 @@ class FusionModel(nn.Module):
     def forward(self, audio_waveform, vid_frames, audio_attention_mask=None, return_embeddings=False):
         
         # extracting the features from the raw data inputs.
-        # HuBERT extractor currently returns pooled audio: (batch, 768),
-        # so we add a singleton token dimension for attention: (batch, 1, 768).
-        audio_seq = self.audio_extractor(
+        # We now return the full sequence for better temporal cross-attention.
+        audio_seq, feat_audio_mask = self.audio_extractor(
             audio_waveform,
             attention_mask=audio_attention_mask,
-        ).unsqueeze(1)
+            return_sequence=True
+        )
         # ViViT extractor returns (sequence_output, pooled_output); we use sequence_output.
-        video_seq = self.video_extractor(vid_frames)[0]
+        video_seq, _ = self.video_extractor(vid_frames)
         
-        #implementing the bi-directional cross-atttention layer.
-        #for the video features to be attended from the audio frames
+        # Cross-attention requires masking padding tokens to avoid attending to silence.
+        # MultiheadAttention key_padding_mask: True for tokens to mask out.
+        mha_key_mask = None
+        if feat_audio_mask is not None:
+            mha_key_mask = ~(feat_audio_mask.bool())
+
+        # implementing the bi-directional cross-attention layers.
+        # 1. Video tokens attend to Audio sequence (V -> A)
         v2a_output, _ = self.video_to_audio_attn(
             query = video_seq,
             key = audio_seq,
-            value = audio_seq
+            value = audio_seq,
+            key_padding_mask = mha_key_mask
         )        
-        #for the audio features to be attented from the vid frames
+        # 2. Audio tokens attend to Video sequence (A -> V)
         a2v_output, _ = self.audio_to_video_attn(
             query = audio_seq,
             key = video_seq,
             value = video_seq
+            # Note: ViViT sequence doesn't currently provide a mask; assuming all frames are valid.
         )
         
         #pooling:
         v2a_pooled = v2a_output.mean(dim=1) #(batch, 768)
-        a2v_pooled = a2v_output.mean(dim=1) #(batch, 768)
+        
+        # For A2V, we must pool over the audio tokens (T), respecting the mask.
+        if feat_audio_mask is not None:
+            mask_expanded = feat_audio_mask.unsqueeze(-1).to(a2v_output.dtype)
+            sum_embeddings = torch.sum(a2v_output * mask_expanded, dim=1)
+            sum_mask = torch.clamp(mask_expanded.sum(dim=1), min=1e-9)
+            a2v_pooled = sum_embeddings / sum_mask
+        else:
+            a2v_pooled = a2v_output.mean(dim=1) #(batch, 768)
         
         #concatenating the two vectors: (batch, 1536)
         combined_vector = torch.cat((v2a_pooled, a2v_pooled), dim=1)
