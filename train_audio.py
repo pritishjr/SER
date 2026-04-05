@@ -37,20 +37,28 @@ def parse_args():
     parser.add_argument("--batch_size", type=int, default=4, help="Batch size.")
     parser.add_argument("--lr", type=float, default=2e-5, help="Learning rate for AdamW.")
     parser.add_argument("--weight_decay", type=float, default=1e-4, help="Weight decay.")
+    parser.add_argument("--lr_scheduler", type=str, default="cosine", choices=["none", "step", "cosine", "reduce_on_plateau"], help="Learning rate scheduler to use.")
+    parser.add_argument("--step_size", type=int, default=5, help="Step size (epochs) for StepLR scheduler.")
+    parser.add_argument("--gamma", type=float, default=0.5, help="Gamma (multiplicative factor) for StepLR.")
+    parser.add_argument("--T_max", type=int, default=None, help="T_max (in epochs) for CosineAnnealingLR. Defaults to num epochs if None.")
+    parser.add_argument("--patience", type=int, default=2, help="Patience (epochs) for ReduceLROnPlateau.")
+    parser.add_argument("--factor", type=float, default=0.5, help="Factor for ReduceLROnPlateau (lr *= factor).")
+    parser.add_argument("--min_lr", type=float, default=1e-8, help="Minimum learning rate for ReduceLROnPlateau.")
+    parser.add_argument("--early_stopping", action=argparse.BooleanOptionalAction, default=True, help="Enable early stopping based on validation metric.")
+    parser.add_argument("--es_monitor", type=str, default="val_loss", choices=["val_loss", "val_acc"], help="Which metric to monitor for early stopping.")
+    parser.add_argument("--es_patience", type=int, default=5, help="Early stopping patience in epochs.")
+    parser.add_argument("--es_min_delta", type=float, default=1e-4, help="Minimum change to qualify as improvement for early stopping.")
     parser.add_argument("--num_workers", type=int, default=0, help="Number of DataLoader workers.")
     parser.add_argument("--max_grad_norm", type=float, default=1.0, help="Gradient clipping max norm.")
     parser.add_argument("--seed", type=int, default=42, help="Random seed.")
-
     parser.add_argument("--freeze_cnn", action=argparse.BooleanOptionalAction, default=True, help="Freeze HuBERT CNN feature extractor.")
     parser.add_argument("--freeze_layers", type=int, default=8, help="Number of lower HuBERT transformer layers to freeze.")
     parser.add_argument("--dropout", type=float, default=0.3, help="Dropout used in classifier head.")
     parser.add_argument("--num_classes", type=int, default=8, help="Number of emotion classes.")
-
     parser.add_argument("--use_augmentation", action=argparse.BooleanOptionalAction, default=True, help="Apply light waveform augmentation on training split.")
     parser.add_argument("--wandb", action=argparse.BooleanOptionalAction, default=True, help="Enable Weights & Biases logging.")
     parser.add_argument("--wandb_project", type=str, default="audio-emotion-recognition", help="wandb project name.")
     parser.add_argument("--wandb_run_name", type=str, default=None, help="Optional wandb run name.")
-
     parser.add_argument("--save_path", type=str, default="./models/audio_hubert_final.pth", help="Path to save final checkpoint.")
     parser.add_argument("--best_save_path", type=str, default="./models/audio_hubert_best.pth", help="Path to save best validation checkpoint.")
 
@@ -202,6 +210,18 @@ def train_audio_model(args):
     criterion = nn.CrossEntropyLoss()
     optimizer = optim.AdamW(model.parameters(), lr=args.lr, weight_decay=args.weight_decay)
 
+    # Instantiate LR scheduler if requested
+    scheduler = None
+    if args.lr_scheduler == "step":
+        scheduler = optim.lr_scheduler.StepLR(optimizer, step_size=args.step_size, gamma=args.gamma)
+    elif args.lr_scheduler == "cosine":
+        T_max = args.T_max if args.T_max is not None else args.epochs
+        scheduler = optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=T_max)
+    elif args.lr_scheduler == "reduce_on_plateau":
+        scheduler = optim.lr_scheduler.ReduceLROnPlateau(
+            optimizer, mode="min", factor=args.factor, patience=args.patience, min_lr=args.min_lr, verbose=True
+        )
+
     amp_enabled = DEVICE.type == "cuda"
     scaler = GradScaler(device=DEVICE.type, enabled=amp_enabled)
 
@@ -216,6 +236,21 @@ def train_audio_model(args):
         wandb.init(project=args.wandb_project, name=run_name, config=vars(args))
 
     best_val_acc = float("-inf")
+
+    # Early stopping setup
+    es_enabled = args.early_stopping
+    es_monitor = args.es_monitor
+    es_patience = args.es_patience
+    es_min_delta = args.es_min_delta
+    if es_monitor == "val_loss":
+        es_best = float("inf")
+    else:
+        es_best = float("-inf")
+    es_counter = 0
+    stopped_early = False
+
+    # track last completed epoch to correctly label final checkpoint if stopped early
+    last_epoch = 0
 
     for epoch in range(1, args.epochs + 1):
         train_loss, train_acc = train_one_epoch(
@@ -252,6 +287,42 @@ def train_audio_model(args):
                 }
             )
 
+        # Step LR scheduler: metric-based scheduler takes val_loss, others step per-epoch
+        if scheduler is not None:
+            if args.lr_scheduler == "reduce_on_plateau":
+                scheduler.step(val_loss)
+            else:
+                scheduler.step()
+
+        # Early stopping logic (monitor either val_loss or val_acc)
+        if es_enabled:
+            current_metric = val_loss if es_monitor == "val_loss" else val_acc
+            improved = False
+            if es_monitor == "val_loss":
+                if current_metric < es_best - es_min_delta:
+                    improved = True
+            else:
+                if current_metric > es_best + es_min_delta:
+                    improved = True
+
+            if improved:
+                es_best = current_metric
+                es_counter = 0
+            else:
+                es_counter += 1
+
+            if args.wandb:
+                wandb.log({"early_stopping/counter": es_counter, "early_stopping/best": es_best})
+
+            if es_counter >= es_patience:
+                print(f"Early stopping triggered (no improvement in {es_patience} epochs).")
+                stopped_early = True
+                last_epoch = epoch
+                break
+
+        # update last_epoch for final save naming
+        last_epoch = epoch
+
         if val_acc > best_val_acc:
             best_val_acc = val_acc
             torch.save(
@@ -259,6 +330,7 @@ def train_audio_model(args):
                     "epoch": epoch,
                     "model_state_dict": model.state_dict(),
                     "optimizer_state_dict": optimizer.state_dict(),
+                    "scheduler_state_dict": scheduler.state_dict() if scheduler is not None else None,
                     "val_accuracy": val_acc,
                     "args": vars(args),
                 },
@@ -269,14 +341,15 @@ def train_audio_model(args):
     # Construct final save path with the specified naming convention
     lr_str = str(args.lr).replace('e-0', 'e-')
     wd_str = str(args.weight_decay).replace('e-0', 'e-')
-    final_save_path = f"./models/final_{args.batch_size}_{args.epochs}_{lr_str}_{wd_str}.pth"
+    final_save_path = f"./models/final_{args.batch_size}_{last_epoch}_{lr_str}_{wd_str}.pth"
     
     Path(final_save_path).parent.mkdir(parents=True, exist_ok=True)
     torch.save(
         {
-            "epoch": args.epochs,
+            "epoch": last_epoch,
             "model_state_dict": model.state_dict(),
             "optimizer_state_dict": optimizer.state_dict(),
+            "scheduler_state_dict": scheduler.state_dict() if scheduler is not None else None,
             "best_val_accuracy": best_val_acc,
             "args": vars(args),
         },
