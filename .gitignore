@@ -22,3 +22,5 @@ config.py
 wandb
 /models/
 references
+
+.codex
