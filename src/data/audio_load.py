@@ -77,11 +77,15 @@ def parse_label_from_filename(filename):
     return int(parts[2]) - 1
 
 #extracting the actor ID (label) from the filenames.
+#example file name for augmented file: 01-01-01-01-01-02-07_pitch_light.npy
 def split_by_actor_id(filenames):
     train_set, val_set, test_set = [], [], []
     for fname in filenames:
         try:
-            actor_id = int(fname.split("-")[6].split(".")[0])
+            last_part = fname.split("-")[6]
+            name_without_ext = last_part.split(".")[0]
+            actor_str = name_without_ext.split("_")[0]
+            actor_id = int(actor_str)
         except (IndexError, ValueError):
             continue
 
@@ -127,3 +131,11 @@ def collate_audio_fn(batch):
         "label": labels,
         "filename": filenames,
     }
+
+# #quick dummy check:
+# if __name__ == "__main__":
+
+#     example = ["01-01-01-01-01-02-07_pitch_light.npy"]
+#     train, val, test = split_by_actor_id(example)
+    
+#     print(train, val, test)
