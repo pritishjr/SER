@@ -17,7 +17,7 @@ dependencies:
   - brotlicffi=1.2.0.0
   - bzip2=1.0.8
   - c-ares=1.34.6
-  - ca-certificates=2026.2.25
+  - ca-certificates=2026.3.19
   - cairo=1.18.4
   - certifi=2026.2.25
   - cffi=2.0.0
@@ -322,12 +322,14 @@ dependencies:
       - annotated-types==0.7.0
       - anyio==4.12.1
       - attrs==25.4.0
+      - audiomentations==0.43.1
       - audioread==3.1.0
       - babel==2.18.0
       - charset-normalizer==3.4.6
       - csvw==3.7.0
       - cuda-bindings==12.9.4
       - cuda-pathfinder==1.3.3
+      - cython==3.2.4
       - dlinfo==2.0.0
       - filelock==3.20.3
       - flatbuffers==25.12.19
@@ -367,6 +369,8 @@ dependencies:
       - networkx==3.6.1
       - numba==0.64.0
       - numpy==2.4.3
+      - numpy-minmax==0.5.0
+      - numpy-rms==0.6.0
       - nvidia-cublas-cu12==12.1.3.1
       - nvidia-cuda-cupti-cu12==12.1.105
       - nvidia-cuda-nvrtc-cu12==12.1.105
@@ -389,6 +393,7 @@ dependencies:
       - pooch==1.9.0
       - proglog==0.1.12
       - protobuf==4.25.8
+      - pybind11==3.0.3
       - pycparser==3.0
       - pyctcdecode==0.5.0
       - pydantic==2.12.5
@@ -397,7 +402,9 @@ dependencies:
       - pyqt5==5.15.11
       - pyqt5-qt5==5.15.18
       - pyqt5-sip==12.18.0
+      - pyroomacoustics==0.10.0
       - python-dotenv==1.2.1
+      - python-stretch==0.3.1
       - pyyaml==6.0.3
       - rdflib==7.6.0
       - referencing==0.37.0
@@ -408,6 +415,7 @@ dependencies:
       - safetensors==0.7.0
       - scikit-learn==1.8.0
       - scipy==1.17.0
+      - screen==1.0.1
       - seaborn==0.13.2
       - segments==2.4.0
       - sentry-sdk==2.54.0
@@ -416,7 +424,7 @@ dependencies:
       - sortedcontainers==2.4.0
       - sounddevice==0.5.5
       - soundfile==0.13.1
-      - soxr==1.0.0
+      - soxr==0.5.0.post1
       - sympy==1.13.1
       - termcolor==3.3.0
       - threadpoolctl==3.6.0

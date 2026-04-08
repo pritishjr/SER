@@ -5,6 +5,7 @@ annotated-types==0.7.0
 anyio==4.12.1
 asttokens @ file:///home/conda/feedstock_root/build_artifacts/asttokens_1763409923949/work
 attrs==25.4.0
+audiomentations==0.43.1
 audioread==3.1.0
 babel==2.18.0
 boto3 @ file:///home/task_176943889480913/croot/boto3_1769439029083/work
@@ -20,6 +21,7 @@ csvw==3.7.0
 cuda-bindings==12.9.4
 cuda-pathfinder==1.3.3
 cycler @ file:///home/task_176606789349323/croot/cycler_1766067915143/work
+Cython==3.2.4
 debugpy @ file:///home/conda/feedstock_root/build_artifacts/bld/rattler-build_debugpy_1769744984/work
 decorator @ file:///home/conda/feedstock_root/build_artifacts/decorator_1740384970518/work
 dlinfo==2.0.0
@@ -76,6 +78,8 @@ nest_asyncio @ file:///home/conda/feedstock_root/build_artifacts/nest-asyncio_17
 networkx==3.6.1
 numba==0.64.0
 numpy==2.4.3
+numpy-minmax==0.5.0
+numpy-rms==0.6.0
 nvidia-cublas-cu12==12.1.3.1
 nvidia-cuda-cupti-cu12==12.1.105
 nvidia-cuda-nvrtc-cu12==12.1.105
@@ -110,6 +114,7 @@ protobuf==4.25.8
 psutil @ file:///home/conda/feedstock_root/build_artifacts/bld/rattler-build_psutil_1769678156/work
 ptyprocess @ file:///home/conda/feedstock_root/build_artifacts/ptyprocess_1733302279685/work/dist/ptyprocess-0.7.0-py2.py3-none-any.whl#sha256=92c32ff62b5fd8cf325bec5ab90d7be3d2a8ca8c8a3813ff487a8d2002630d1f
 pure_eval @ file:///home/conda/feedstock_root/build_artifacts/pure_eval_1733569405015/work
+pybind11==3.0.3
 pycparser @ file:///home/task_175749606196006/conda-bld/pycparser_1757496076770/work
 pyctcdecode==0.5.0
 pydantic==2.12.5
@@ -122,9 +127,11 @@ PyQt5-Qt5==5.15.18
 PyQt5_sip==12.18.0
 PyQt6==6.9.1
 PyQt6_sip @ file:///home/task_175751008951770/conda-bld/pyqt-split_1757511023622/work/pyqt_sip
+pyroomacoustics==0.10.0
 PySocks @ file:///home/task_176175228059944/conda-bld/pysocks_1761753009523/work
 python-dateutil @ file:///croot/python-dateutil_1716495738603/work
 python-dotenv==1.2.1
+python-stretch==0.3.1
 PyYAML==6.0.3
 pyzmq @ file:///home/conda/feedstock_root/build_artifacts/bld/rattler-build_pyzmq_1757387012/work
 rdflib==7.6.0
@@ -139,6 +146,7 @@ sacremoses @ file:///croot/sacremoses_1756299828229/work
 safetensors==0.7.0
 scikit-learn==1.8.0
 scipy==1.17.0
+screen==1.0.1
 seaborn==0.13.2
 segments==2.4.0
 sentry-sdk==2.54.0
@@ -149,7 +157,7 @@ smmap==5.0.3
 sortedcontainers==2.4.0
 sounddevice==0.5.5
 soundfile==0.13.1
-soxr==1.0.0
+soxr==0.5.0.post1
 stack_data @ file:///home/conda/feedstock_root/build_artifacts/stack_data_1733569443808/work
 sympy==1.13.1
 termcolor==3.3.0
