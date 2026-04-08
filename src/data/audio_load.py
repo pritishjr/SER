@@ -6,11 +6,12 @@ from torch.nn.utils.rnn import pad_sequence
 
 #initializing the dataset for the train/val/test split.
 class AudioEmotionDataset(Dataset):
-    def __init__(self, train_audio_dir = "", val_audio_dir = "", split="train"):
+    def __init__(self, train_audio_dir, val_audio_dir, split="train"):
         super().__init__()
 
         if not os.path.isdir(train_audio_dir):
             raise FileNotFoundError(f"Audio directory not found: {train_audio_dir}")
+        
         if not os.path.isdir(val_audio_dir):
             raise FileNotFoundError(f"Audio directory not found: {val_audio_dir}")
 

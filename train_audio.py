@@ -20,8 +20,8 @@ from torch.utils.data import DataLoader, Dataset
 from tqdm import tqdm
 
 from config import DEVICE
-from src.data import *
-from src.models import *
+from src.data import * #imports audio_load
+from src.models import * #imports HuBERT audio model
 
 try:
     import wandb
@@ -32,11 +32,16 @@ except ImportError:
 def parse_args():
     parser = argparse.ArgumentParser("Fine-tune HuBERT for audio emotion classification")
 
-    parser.add_argument("--audio_dir", type=str, default="./data/processed/audio", help="Directory containing audio .npy files.")
+    parser.add_argument("--train_audio_dir", type=str, default="./data/processed/audio-hubert-npy", help="Directory containing audio .npy files.")
+    
+    parser.add_argument("--val_audio_dir", type=str, default="./data/processed/audio-npy", help="Directory containing audio .npy files.")
+
+    #model training hyperparameters:
     parser.add_argument("--epochs", type=int, default=20, help="Number of training epochs.")
     parser.add_argument("--batch_size", type=int, default=4, help="Batch size.")
     parser.add_argument("--lr", type=float, default=2e-5, help="Learning rate for AdamW.")
     parser.add_argument("--weight_decay", type=float, default=1e-4, help="Weight decay.")
+    #learning rate scheduler:
     parser.add_argument("--lr_scheduler", type=str, default="cosine", choices=["none", "step", "cosine", "reduce_on_plateau"], help="Learning rate scheduler to use.")
     parser.add_argument("--step_size", type=int, default=5, help="Step size (epochs) for StepLR scheduler.")
     parser.add_argument("--gamma", type=float, default=0.5, help="Gamma (multiplicative factor) for StepLR.")
@@ -44,10 +49,13 @@ def parse_args():
     parser.add_argument("--patience", type=int, default=2, help="Patience (epochs) for ReduceLROnPlateau.")
     parser.add_argument("--factor", type=float, default=0.5, help="Factor for ReduceLROnPlateau (lr *= factor).")
     parser.add_argument("--min_lr", type=float, default=1e-8, help="Minimum learning rate for ReduceLROnPlateau.")
+    
+    #early stopping arguments:
     parser.add_argument("--early_stopping", action=argparse.BooleanOptionalAction, default=True, help="Enable early stopping based on validation metric.")
     parser.add_argument("--es_monitor", type=str, default="val_loss", choices=["val_loss", "val_acc"], help="Which metric to monitor for early stopping.")
     parser.add_argument("--es_patience", type=int, default=5, help="Early stopping patience in epochs.")
     parser.add_argument("--es_min_delta", type=float, default=1e-4, help="Minimum change to qualify as improvement for early stopping.")
+    
     parser.add_argument("--num_workers", type=int, default=0, help="Number of DataLoader workers.")
     parser.add_argument("--max_grad_norm", type=float, default=1.0, help="Gradient clipping max norm.")
     parser.add_argument("--seed", type=int, default=42, help="Random seed.")
@@ -55,7 +63,9 @@ def parse_args():
     parser.add_argument("--freeze_layers", type=int, default=8, help="Number of lower HuBERT transformer layers to freeze.")
     parser.add_argument("--dropout", type=float, default=0.3, help="Dropout used in classifier head.")
     parser.add_argument("--num_classes", type=int, default=8, help="Number of emotion classes.")
-    parser.add_argument("--use_augmentation", action=argparse.BooleanOptionalAction, default=True, help="Apply light waveform augmentation on training split.")
+    
+    # parser.add_argument("--use_augmentation", action=argparse.BooleanOptionalAction, default=False, help="Apply light waveform augmentation on training split.")
+    
     parser.add_argument("--wandb", action=argparse.BooleanOptionalAction, default=True, help="Enable Weights & Biases logging.")
     parser.add_argument("--wandb_project", type=str, default="audio-emotion-recognition", help="wandb project name.")
     parser.add_argument("--wandb_run_name", type=str, default=None, help="Optional wandb run name.")
@@ -75,7 +85,7 @@ def set_seed(seed):
 
 #creatingg the classifier based on HuBERT feature extractor.
 class HuBERTClassifier(nn.Module):
-    def __init__(self, num_classes=8, freeze_cnn=True, freeze_layers=0, dropout=0.3):
+    def __init__(self, num_classes=8, freeze_cnn=True, freeze_layers=8, dropout=0.3):
         super().__init__()
         self.audio_backbone = HuBERTFeatureExtractor(
             freeze_cnn=freeze_cnn,
@@ -172,14 +182,14 @@ def train_audio_model(args):
     print(f"Training on device: {DEVICE}")
 
     train_dataset = AudioEmotionDataset(
-        audio_dir=args.audio_dir,
+        train_audio_dir=args.train_audio_dir,
+        val_audio_dir=args.val_audio_dir,
         split="train",
-        use_augmentation=args.use_augmentation,
     )
     val_dataset = AudioEmotionDataset(
-        audio_dir=args.audio_dir,
+        train_audio_dir=args.train_audio_dir,
+        val_audio_dir=args.val_audio_dir,
         split="val",
-        use_augmentation=False,
     )
 
     pin_memory = DEVICE.type == "cuda"
