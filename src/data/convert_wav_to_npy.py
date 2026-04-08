@@ -18,13 +18,13 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--input_dir",
         type=str,
-        default="data/processed/augmented-audio",
+        default="data/processed/audio-hubert",
         help="Directory containing .wav files.",
     )
     parser.add_argument(
         "--output_dir",
         type=str,
-        default="data/processed/augmented-audio-npy",
+        default="data/processed/audio-hubert-npy",
         help="Directory to save .npy files.",
     )
     parser.add_argument(

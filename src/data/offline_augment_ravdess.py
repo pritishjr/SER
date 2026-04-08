@@ -62,13 +62,13 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--input_dir",
         type=str,
-        default="data/raw/RAVDESS-speech-audio",
+        default="data/processed/audio-hubert-wav",
         help="Directory containing source .wav files (searched recursively).",
     )
     parser.add_argument(
         "--output_dir",
         type=str,
-        default="data/processed/augmented-audio",
+        default="data/processed/audio-hubert",
         help="Directory to write originals + augmented .wav files.",
     )
     parser.add_argument(
