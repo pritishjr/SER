@@ -15,59 +15,59 @@ import torchaudio.transforms as T_audio
 import torchvision.transforms as T_video
 from torchvision.transforms import v2
 
-def audio_augmentation(waveform, sr=16000):
+# def audio_augmentation(waveform, sr=16000):
     
-    if waveform.dim() == 1:
-        waveform = waveform.unsqueeze(0) #adding another dimension to match (B, 64640)
+#     if waveform.dim() == 1:
+#         waveform = waveform.unsqueeze(0) #adding another dimension to match (B, 64640)
         
-    #adding bg noise:
-    if torch.rand(1).item() > 0.5:
-        noise_amp = 0.005 * torch.rand(1).item()
-        noise = torch.randn_like(waveform) * noise_amp
-        waveform = waveform + noise 
-        #not using add_noise since it is very strict with tensors.
+#     #adding bg noise:
+#     if torch.rand(1).item() > 0.5:
+#         noise_amp = 0.005 * torch.rand(1).item()
+#         noise = torch.randn_like(waveform) * noise_amp
+#         waveform = waveform + noise 
+#         #not using add_noise since it is very strict with tensors.
         
-    #pitch shifting:
-    if torch.rand(1).item() > 0.5:
+#     #pitch shifting:
+#     if torch.rand(1).item() > 0.5:
         
-        n_steps = torch.randint(-2,3, (1,)).item()
-        if n_steps != 0:
-            transform = T_audio.PitchShift(
-                sample_rate=sr,
-                n_steps=n_steps
-            )
-            waveform = transform(waveform)
+#         n_steps = torch.randint(-2,3, (1,)).item()
+#         if n_steps != 0:
+#             transform = T_audio.PitchShift(
+#                 sample_rate=sr,
+#                 n_steps=n_steps
+#             )
+#             waveform = transform(waveform)
     
-    return waveform.squeeze(0) #back to being 1D
+#     return waveform.squeeze(0) #back to being 1D
 
-def video_augmentation():
+# def video_augmentation():
     
-    #since we have used mediapipe to align the face mesh, we will avoid cropping so the alignment is preserved.
+#     #since we have used mediapipe to align the face mesh, we will avoid cropping so the alignment is preserved.
     
-    #color jittering:
-    col_jit = v2.ColorJitter(
-        brightness=0.2,
-        contrast=0.4,
-        saturation=0.5,
-        hue=0.05
-    )
+#     #color jittering:
+#     col_jit = v2.ColorJitter(
+#         brightness=0.2,
+#         contrast=0.4,
+#         saturation=0.5,
+#         hue=0.05
+#     )
     
-    #greyscale conversion:
-    greyscale = v2.RandomGrayscale(p=0.5)
+#     #greyscale conversion:
+#     greyscale = v2.RandomGrayscale(p=0.5)
 
-    #gaussian noise:
-    gauss = v2.GaussianNoise(sigma=0.1)
+#     #gaussian noise:
+#     gauss = v2.GaussianNoise(sigma=0.1)
     
-    #composing all:
-    transformed_vid_frames = v2.Compose([
-        col_jit, 
-        greyscale, 
-        gauss,
-        v2.RandomHorizontalFlip(p=0.3), 
-        v2.Resize((224,224), antialias=True)
-    ])
+#     #composing all:
+#     transformed_vid_frames = v2.Compose([
+#         col_jit, 
+#         greyscale, 
+#         gauss,
+#         v2.RandomHorizontalFlip(p=0.3), 
+#         v2.Resize((224,224), antialias=True)
+#     ])
 
-    return transformed_vid_frames    
+#     return transformed_vid_frames    
     
 class MultimodalData(Dataset):
 
@@ -90,9 +90,9 @@ class MultimodalData(Dataset):
         for f in self.filenames:
             actor_id = int(f.split('-')[6].split('.')[0])
             
-            if actor_id <= 21:
+            if actor_id <= 20:
                 train_set.append(f)
-            elif actor_id > 21 and actor_id <= 23:
+            elif actor_id > 20 and actor_id <= 22:
                 val_set.append(f)
             else:
                 test_set.append(f)
@@ -108,12 +108,12 @@ class MultimodalData(Dataset):
         
         
         #initializing the video augmentation to apply later:
-        if self.split == 'train':
-            self.video_transforms = video_augmentation()
-        else:
-            self.video_transforms = v2.Compose([
-                v2.Resize((224, 224), antialias=True)
-            ])
+        # if self.split == 'train':
+        #     self.video_transforms = video_augmentation()
+        # else:
+        #     self.video_transforms = v2.Compose([
+        #         v2.Resize((224, 224), antialias=True)
+        #     ])
 
     def __len__(self):
         return len(self.filenames)
@@ -132,8 +132,8 @@ class MultimodalData(Dataset):
 
         # converting the audio.npy file to torch tensor (important step)
         audio_tensor = torch.from_numpy(audio_np).float()
-        if self.split == 'train':
-            audio_tensor = audio_augmentation(audio_tensor)
+        # if self.split == 'train':
+        #     audio_tensor = audio_augmentation(audio_tensor)
 
         # updating our video data samples' dimensions to fit the model's requirements:
         # (frames, height, width, channels) -> (frames, channels, height, width)
@@ -145,7 +145,7 @@ class MultimodalData(Dataset):
             video_tensor = video_tensor / 255.0
             
         #applying our video_augmentation:
-        video_tensor = self.video_transforms(video_tensor)
+        # video_tensor = self.video_transforms(video_tensor)
 
         # extracting the labels from the filename:
         parts = filename.split('-')  # a list
