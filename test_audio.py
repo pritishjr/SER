@@ -34,17 +34,25 @@ def parse_args():
     parser = argparse.ArgumentParser("Evaluate a trained HuBERT audio classifier")
 
     parser.add_argument("--checkpoint_path", type=str, default="./models/audio_hubert_final.pth", help="Checkpoint to evaluate.")
-    parser.add_argument("--audio_dir", type=str, default="./data/processed/audio-test", help="Directory containing .npy waveforms.")
+    
+    parser.add_argument("--test_audio_dir", type=str, default="./data/processed/audio-test", help="Directory containing .npy waveforms.")
+    parser.add_argument("--train_audio_dir", type=str, default="./data/processed/audio-hubert-npy", help="Directory containing .npy waveforms.")
+    parser.add_argument("--val_audio_dir", type=str, default="./data/processed/audio-npy", help="Directory containing .npy waveforms.")
+    
     parser.add_argument("--split", type=str, default="test", choices=["train", "val", "test"], help="Dataset split to evaluate.")
-    parser.add_argument("--batch_size", type=int, default=8, help="Evaluation batch size.")
+    parser.add_argument("--batch_size", type=int, default=10, help="Evaluation batch size.")
     parser.add_argument("--num_workers", type=int, default=0, help="Number of DataLoader workers.")
     parser.add_argument("--num_classes", type=int, default=8, help="Fallback num_classes if checkpoint has no args.")
     parser.add_argument("--dropout", type=float, default=0.3, help="Fallback classifier dropout if checkpoint has no args.")
+    
     parser.add_argument("--freeze_cnn", action=argparse.BooleanOptionalAction, default=True, help="Fallback freeze_cnn if checkpoint has no args.")
-    parser.add_argument("--freeze_layers", type=int, default=0, help="Fallback freeze_layers if checkpoint has no args.")
+    parser.add_argument("--freeze_layers", type=int, default=8, help="Fallback freeze_layers if checkpoint has no args.")
+    
     parser.add_argument("--save_predictions", type=str, default=None, help="Optional CSV path for per-sample predictions.")
     parser.add_argument("--compare_snr_db", type=float, nargs="+", default=None, help="Run comparison across these SNR dB levels (e.g., 0 5 10 15).")
-    parser.add_argument("--clean_audio_dir", type=str, default="./data/processed/audio", help="Clean audio directory used to synthesize noisy sets.")
+    
+    
+    parser.add_argument("--clean_audio_dir", type=str, default="./data/processed/audio-npy", help="Clean audio directory used to synthesize noisy sets.")
     parser.add_argument("--noise_dir", type=str, default="./data/raw/MUSAN/noise/sound-bible", help="MUSAN noise directory.")
     parser.add_argument("--noisy_root_dir", type=str, default="./data/processed/audio-test", help="Root directory for generated per-SNR noisy sets.")
     parser.add_argument("--regenerate_noisy", action=argparse.BooleanOptionalAction, default=True, help="Regenerate noisy files before each SNR evaluation.")
@@ -211,11 +219,13 @@ def format_snr_tag(snr_db):
     return f"{snr_db:g}".replace("-", "m").replace(".", "p")
 
 
-def build_loader_for_audio_dir(audio_dir, split, batch_size, num_workers):
+def build_loader_for_audio_dir(test_audio_dir,train_audio_dir, val_audio_dir,split, batch_size, num_workers):
+    
     dataset = AudioEmotionDataset(
-        audio_dir=audio_dir,
+        val_audio_dir=val_audio_dir,
+        train_audio_dir=train_audio_dir,
         split=split,
-        use_augmentation=False,
+        test_audio_dir=test_audio_dir
     )
     loader = DataLoader(
         dataset,
@@ -299,10 +309,12 @@ def main():
             )
 
             loader = build_loader_for_audio_dir(
-                audio_dir=str(snr_audio_dir),
+                test_audio_dir=str(snr_audio_dir),
                 split=args.split,
                 batch_size=args.batch_size,
                 num_workers=args.num_workers,
+                train_audio_dir=args.train_audio_dir,
+                val_audio_dir=args.val_audio_dir
             )
             avg_loss, metrics, confusion, predictions_log = evaluate(
                 model=model,
@@ -338,10 +350,12 @@ def main():
         return
 
     loader = build_loader_for_audio_dir(
-        audio_dir=args.audio_dir,
+        test_audio_dir=args.test_audio_dir,
         split=args.split,
         batch_size=args.batch_size,
         num_workers=args.num_workers,
+        train_audio_dir=args.train_audio_dir,
+        val_audio_dir=args.val_audio_dir
     )
     avg_loss, metrics, confusion, predictions_log = evaluate(
         model=model,

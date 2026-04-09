@@ -32,15 +32,16 @@ except ImportError:
 def parse_args():
     parser = argparse.ArgumentParser("Fine-tune HuBERT for audio emotion classification")
 
-    parser.add_argument("--train_audio_dir", type=str, default="./data/processed/audio-hubert-npy", help="Directory containing audio .npy files.")
-    
-    parser.add_argument("--val_audio_dir", type=str, default="./data/processed/audio-npy", help="Directory containing audio .npy files.")
+    parser.add_argument("--train_audio_dir", type=str, default="./data/processed/audio-hubert-npy", help="Directory containing augmented audio .npy files.")
+    parser.add_argument("--val_audio_dir", type=str, default="./data/processed/audio-npy", help="Directory containing val audio .npy unaugmented files.")
+    parser.add_argument("--test_audio_dir", type=str, default="./data/processed/audio-test", help="Test dataset (not required ideally but meh)")
 
     #model training hyperparameters:
     parser.add_argument("--epochs", type=int, default=20, help="Number of training epochs.")
     parser.add_argument("--batch_size", type=int, default=4, help="Batch size.")
     parser.add_argument("--lr", type=float, default=2e-5, help="Learning rate for AdamW.")
     parser.add_argument("--weight_decay", type=float, default=1e-4, help="Weight decay.")
+    
     #learning rate scheduler:
     parser.add_argument("--lr_scheduler", type=str, default="cosine", choices=["none", "step", "cosine", "reduce_on_plateau"], help="Learning rate scheduler to use.")
     parser.add_argument("--step_size", type=int, default=5, help="Step size (epochs) for StepLR scheduler.")
@@ -145,7 +146,7 @@ def train_one_epoch(model, loader, criterion, optimizer, scaler, amp_enabled, ma
     return running_loss / len(loader), correct / max(total, 1)
 
 #eval on val data per epoch.
-@torch.no_grad()
+@torch.no_grad() # DISABLE gradient calculation in validating the model (no weight updating required therefore no training.)
 def evaluate(model, loader, criterion, amp_enabled):
     model.eval()
 
@@ -184,11 +185,13 @@ def train_audio_model(args):
     train_dataset = AudioEmotionDataset(
         train_audio_dir=args.train_audio_dir,
         val_audio_dir=args.val_audio_dir,
+        test_audio_dir=args.test_audio_dir,
         split="train",
     )
     val_dataset = AudioEmotionDataset(
         train_audio_dir=args.train_audio_dir,
         val_audio_dir=args.val_audio_dir,
+        test_audio_dir=args.test_audio_dir,
         split="val",
     )
 
@@ -231,14 +234,15 @@ def train_audio_model(args):
         scheduler = optim.lr_scheduler.ReduceLROnPlateau(
             optimizer, mode="min", factor=args.factor, patience=args.patience, min_lr=args.min_lr, verbose=True
         )
-
+    
+    # amp helps in compressing the dtype from float.32 to float.16 w/o loss in accuracy.
     amp_enabled = DEVICE.type == "cuda"
     scaler = GradScaler(device=DEVICE.type, enabled=amp_enabled)
 
     Path(args.save_path).parent.mkdir(parents=True, exist_ok=True)
     Path(args.best_save_path).parent.mkdir(parents=True, exist_ok=True)
 
-    #check if wandb is installed. (run: pip install wandb)
+    #logging the run into the wandb project.
     if args.wandb:
         if wandb is None:
             raise ImportError("wandb is not installed. Install it or run with --no-wandb.")
