@@ -6,17 +6,18 @@ from torch.nn.utils.rnn import pad_sequence
 
 #initializing the dataset for the train/val/test split.
 class AudioEmotionDataset(Dataset):
-    def __init__(self, train_audio_dir, val_audio_dir, split="train"):
+    def __init__(self, train_audio_dir, val_audio_dir, test_audio_dir, split="train"):
         super().__init__()
 
-        if not os.path.isdir(train_audio_dir):
-            raise FileNotFoundError(f"Audio directory not found: {train_audio_dir}")
+        # if not os.path.isdir(train_audio_dir):
+        #     raise FileNotFoundError(f"Audio directory not found: {train_audio_dir}")
         
-        if not os.path.isdir(val_audio_dir):
-            raise FileNotFoundError(f"Audio directory not found: {val_audio_dir}")
+        # if not os.path.isdir(val_audio_dir):
+        #     raise FileNotFoundError(f"Audio directory not found: {val_audio_dir}")
 
         self.train_audio_dir = train_audio_dir
         self.val_audio_dir = val_audio_dir
+        self.test_audio_dir = test_audio_dir
         self.split = split
 
         #train audio dir will have augmented data.
@@ -24,7 +25,10 @@ class AudioEmotionDataset(Dataset):
         train_set, _,_ = split_by_actor_id(train_filenames)
         #val audio dir will have unaugmented processed data.
         val_filenames = [f for f in os.listdir(val_audio_dir) if f.endswith(".npy")]
-        _, val_set,test_set = split_by_actor_id(val_filenames)
+        _, val_set,_ = split_by_actor_id(val_filenames)
+        #test audio dir will have the MUSAN noise corpus subjected to the clean sample for robust testing.
+        test_filenames = [f for f in os.listdir(test_audio_dir) if f.endswith(".npy")]
+        _,_,test_set = split_by_actor_id(test_filenames)
 
         #data split is done based on the actors IDs
         if split == "train":
@@ -54,8 +58,12 @@ class AudioEmotionDataset(Dataset):
             val_audio_path = os.path.join(self.val_audio_dir, filename)
             val_audio_np = np.load(val_audio_path)
             waveform = torch.from_numpy(val_audio_np).float().flatten()
-        else:
-            pass
+        else: #if split == "test"
+            filename = self.filenames[idx]
+            test_audio_path = os.path.join(self.test_audio_dir, filename)
+            test_audio_np = np.load(test_audio_path)
+            waveform = torch.from_numpy(test_audio_np).float().flatten()
+            
         # if self.use_augmentation:
         #     waveform = audio_augmentation(waveform)
 
