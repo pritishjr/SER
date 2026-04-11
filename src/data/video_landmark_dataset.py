@@ -22,6 +22,8 @@ from torchvision.transforms import functional as TVF
 # Curated left-right index pairs for MediaPipe Face Mesh. These pairs cover
 # eyebrows, eyes, lips, and key facial contour regions used in FER.
 # The mapping is symmetric and applied after horizontal flip.
+
+#global variable
 MEDIAPIPE_SYMMETRIC_PAIRS: Tuple[Tuple[int, int], ...] = (
     # Eye contours and eyelids.
     (33, 263),

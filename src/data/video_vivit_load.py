@@ -1,3 +1,7 @@
+"""
+This module builds and loads the augmented dataset from the 
+video_landmark_dataset.py module.
+"""
 
 from __future__ import annotations
 from typing import List, DefaultDict, Dict, Tuple, Iterable, Optional, Sequence
@@ -136,6 +140,7 @@ class RAVDESSVideoLandmarkDataset(Dataset):
             raise KeyError(f"No landmark key found in {landmark_path}")
         return arr
 
+    #this supports all the forms of input sizes
     def _to_video_cthw(self, video: np.ndarray) -> torch.Tensor:
         # Accepts (T,H,W,C), (T,C,H,W), or (C,T,H,W) and returns (C,T,H,W).
         if video.ndim != 4:
@@ -158,6 +163,7 @@ class RAVDESSVideoLandmarkDataset(Dataset):
             video_t = video_t / 255.0
         return video_t
 
+#this handles ambiguous input size and outputs into the correct size for geometrical synchronization.
     def _to_landmark_tnd(self, landmarks: np.ndarray, expected_t: int, h: int, w: int) -> torch.Tensor:
         if landmarks.ndim == 2:
             landmarks = landmarks[None, ...]
@@ -177,7 +183,7 @@ class RAVDESSVideoLandmarkDataset(Dataset):
             lmk_t[..., 0] = lmk_t[..., 0] / max(float(w - 1), 1.0)
             lmk_t[..., 1] = lmk_t[..., 1] / max(float(h - 1), 1.0)
 
-        lmk_t[..., :2] = lmk_t[..., :2].clamp_(0.0, 1.0)
+        lmk_t[..., :2] = lmk_t[..., :2].clamp_(0.0, 1.0) #normalizing the pixels
         return lmk_t
 
     def _random_temporal_crop(

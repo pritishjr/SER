@@ -41,7 +41,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--landmark_dir",
         type=str,
-        required=True,
+        default='./data/processed/landmarks',
         help="Directory with source landmark .npy files (same filenames as video files).",
     )
     parser.add_argument(
