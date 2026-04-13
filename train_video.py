@@ -16,7 +16,11 @@ from tqdm import tqdm
 from config import DEVICE
 from src.data import * 
 from src.models import *
-import wandb
+
+try:
+    import wandb
+except ImportError:
+    wandb = None
 
 
 def parse_args():
@@ -59,8 +63,70 @@ def parse_args():
         default='./data/processed/test_vid_landmarks/landmarks',
         help="Directory for the test video+landmark files."
     )
+    parser.add_argument(
+        "--split",
+        type = str,
+        default="train",
+        help = "Split for the extracted files into phases. here - training."
+    )
     
+    parser.add_argument(
+        "--epochs",
+        type=int,
+        default=35,
+        help="Number of training epochs."
+    )
+    parser.add_argument(
+        "--batch_size",
+        type = int,
+        default=15,
+        help= "Batch size for the training."
+    )
+    parser.add_argument(
+        "--lr",
+        type=float,
+        default= 2e-5,
+        help="Learning Rate."
+    )
+    parser.add_argument(
+        "--num-workers",
+        type=int,
+        default=0,
+        help="num-workers for the DataLoader class"
+    )
+    parser.add_argument(
+        "--weight_decay",
+        dest="weight_decay",
+        type=float,
+        default=1e-3,
+        help="Weight decay of the AdamW optimizer."
+    )
+    parser.add_argument("--max_grad_norm", type=float, default=1.0, help="Gradient clipping max norm.")
+    parser.add_argument("--seed", type=int, default=42, help="Random seed.")
+    parser.add_argument("--freeze_layers", type=int, default=8, help="Number of lower ViViT transformer layers to freeze.")
+    parser.add_argument(
+        "--gradient_checkpointing",
+        action=argparse.BooleanOptionalAction,
+        default=False,
+        help="Enable gradient checkpointing in the ViViT backbone.",
+    )
+    parser.add_argument("--dropout", type=float, default=0.3, help="Dropout used in classifier head.")
+    parser.add_argument("--num_classes", type=int, default=8, help="Number of emotion classes.")
     
+    #learning rate scheduler:
+    parser.add_argument("--lr_scheduler", type=str, default="cosine", choices=["none", "step", "cosine", "reduce_on_plateau"], help="Learning rate scheduler to use.")
+    parser.add_argument("--step_size", type=int, default=5, help="Step size (epochs) for StepLR scheduler.")
+    parser.add_argument("--gamma", type=float, default=0.5, help="Gamma (multiplicative factor) for StepLR.")
+    parser.add_argument("--T_max", type=int, default=None, help="T_max (in epochs) for CosineAnnealingLR. Defaults to num epochs if None.")
+    parser.add_argument("--patience", type=int, default=2, help="Patience (epochs) for ReduceLROnPlateau.")
+    parser.add_argument("--factor", type=float, default=0.5, help="Factor for ReduceLROnPlateau (lr *= factor).")
+    parser.add_argument("--min_lr", type=float, default=1e-8, help="Minimum learning rate for ReduceLROnPlateau.")
+    
+    #early stopping arguments:
+    parser.add_argument("--early_stopping", action=argparse.BooleanOptionalAction, default=True, help="Enable early stopping based on validation metric.")
+    parser.add_argument("--es_monitor", type=str, default="val_loss", choices=["val_loss", "val_acc"], help="Which metric to monitor for early stopping.")
+    parser.add_argument("--es_patience", type=int, default=5, help="Early stopping patience in epochs.")
+    parser.add_argument("--es_min_delta", type=float, default=1e-4, help="Minimum change to qualify as improvement for early stopping.")
     
     
     #wandb tracking
@@ -203,7 +269,7 @@ def train_video_model(args):
     train_dataset, train_loader = _build_loader(
         video_dir=args.train_vid_dir,
         landmark_dir=args.train_landmark_dir,
-        split=args.train_split,
+        split="train",
         batch_size=args.batch_size,
         num_workers=args.num_workers,
         pin_memory=pin_memory,
@@ -215,7 +281,7 @@ def train_video_model(args):
     val_dataset, val_loader = _build_loader(
         video_dir=args.val_vid_dir,
         landmark_dir=args.val_landmarks_dir,
-        split=args.val_split,
+        split="val",
         batch_size=args.batch_size,
         num_workers=args.num_workers,
         pin_memory=pin_memory,
@@ -376,28 +442,30 @@ def train_video_model(args):
     )
     print(f"Saved final checkpoint to {final_save_path}")
 
-    if args.eval_test and Path(args.test_vid_dir).exists() and Path(args.test_landmarks_dir).exists():
-        test_dataset, test_loader = _build_loader(
-            video_dir=args.test_vid_dir,
-            landmark_dir=args.test_landmarks_dir,
-            split=args.test_split,
-            batch_size=args.batch_size,
-            num_workers=args.num_workers,
-            pin_memory=pin_memory,
-            apply_augmentation=False,
-            oversample=False,
-            shuffle=False,
-        )
-        test_loss, test_acc = evaluate(
-            model=model,
-            loader=test_loader,
-            criterion=criterion,
-            amp_enabled=amp_enabled,
-            desc="Test",
-        )
-        print(f"Test metrics: loss={test_loss:.4f} acc={test_acc:.4f}")
-        if args.wandb:
-            wandb.log({"test/loss": test_loss, "test/accuracy": test_acc, "test/samples": len(test_dataset)})
+    #TESTING PHASE (not here.)
+    
+    # if args.eval_test and Path(args.test_vid_dir).exists() and Path(args.test_landmarks_dir).exists():
+    #     test_dataset, test_loader = _build_loader(
+    #         video_dir=args.test_vid_dir,
+    #         landmark_dir=args.test_landmarks_dir,
+    #         split=args.test_split,
+    #         batch_size=args.batch_size,
+    #         num_workers=args.num_workers,
+    #         pin_memory=pin_memory,
+    #         apply_augmentation=False,
+    #         oversample=False,
+    #         shuffle=False,
+    #     )
+    #     test_loss, test_acc = evaluate(
+    #         model=model,
+    #         loader=test_loader,
+    #         criterion=criterion,
+    #         amp_enabled=amp_enabled,
+    #         desc="Test",
+    #     )
+    #     print(f"Test metrics: loss={test_loss:.4f} acc={test_acc:.4f}")
+    #     if args.wandb:
+    #         wandb.log({"test/loss": test_loss, "test/accuracy": test_acc, "test/samples": len(test_dataset)})
 
     if args.wandb:
         wandb.finish()
