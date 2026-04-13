@@ -66,7 +66,9 @@ class RAVDESSVideoLandmarkDataset(Dataset):
                 continue
 
             stem = video_path.stem
-            parts = stem.split("-")
+            # Augmented files are named like "..._aug_001"; labels come from the base stem.
+            base_stem = stem.split("_aug_", 1)[0]
+            parts = base_stem.split("-")
             if len(parts) < 7:
                 continue
 
