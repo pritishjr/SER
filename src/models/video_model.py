@@ -39,9 +39,22 @@ class VideoFeatureExtractor(nn.Module):
                 param.requires_grad = False
         
     def forward(self, vals):
-        
+        if vals.ndim != 5:
+            raise ValueError(f"Expected 5D video tensor, got shape {tuple(vals.shape)}")
+
+        # Hugging Face ViViT expects (B, T, C, H, W). Accept both common layouts.
+        if vals.shape[2] in (1, 3):
+            pixel_values = vals
+        elif vals.shape[1] in (1, 3):
+            pixel_values = vals.permute(0, 2, 1, 3, 4).contiguous()
+        else:
+            raise ValueError(
+                f"Unsupported video layout for shape {tuple(vals.shape)}. "
+                "Expected (B,T,C,H,W) or (B,C,T,H,W)."
+            )
+
         #we have two outputs given for the input.
-        outputs = self.vivit(vals)
+        outputs = self.vivit(pixel_values)
         
         #sequence/timeline: the last hidden captures this, important for the cross attention fusion of modalities.
         sequence_output = outputs.last_hidden_state
