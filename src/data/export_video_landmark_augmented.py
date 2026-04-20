@@ -53,7 +53,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--split",
         type=str,
-        default="train", #should be training only anyways
+        default="train", #should be trainin only anyways
         choices=["train", "val", "test", "all"], 
         help="Dataset split used by actor-based filtering.",
     )
