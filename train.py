@@ -28,7 +28,8 @@ from torch.utils.data import DataLoader
 from tqdm import tqdm
 
 from config import DEVICE
-from src import FusionModel, MultimodalData, collate_fn
+from src.models.fusion_model import FusionModel
+from src import MultimodalData, collate_fn
 
 try:
     import wandb
@@ -82,9 +83,9 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--freeze_video_layers", type=int, default=8, help="Number of lower ViViT layers to freeze.")
 
     parser.add_argument("--train_audio_dir", type=str, default="./data/processed/audio-hubert-npy", help="TRAIN directory containing audio .npy files.") #needs actor splitting.
-    parser.add_argument("--train_vid_dir", type=str, default="./data/processed/video_augmented_vivit/video", help="TRAIN directory containing video .npy files.")
+    parser.add_argument("--train_video_dir", type=str, default="./data/processed/video_augmented_vivit/video", help="TRAIN directory containing video .npy files.")
     parser.add_argument("--val_audio_dir", type=str, default="./data/processed/audio-npy", help="VAL audio directory .npy files") #needs actor splitting.
-    parser.add_argument("--val_video_dir", type=str, default="./data/processed/val_vivit_npy")
+    parser.add_argument("--val_video_dir", type=str, default="./data/processed/val_vivit_npy/video")
     parser.add_argument("--num_workers", type=int, default=0, help="Number of DataLoader workers.")
     parser.add_argument(
         "--drop_last",
@@ -461,12 +462,14 @@ def train(args: argparse.Namespace) -> None:
         f"accum_steps={args.accum_steps}, amp={(DEVICE.type == 'cuda')}"
     )
 
-    _validate_data_dirs(args.audio_dir, args.vid_dir)
+    _validate_data_dirs(args.train_audio_dir, args.train_video_dir)
+    _validate_data_dirs(args.val_audio_dir, args.val_video_dir)
 
     print("Loading training data...")
-    train_dataset = MultimodalData(audio_dir=args.audio_dir, video_dir=args.vid_dir, split="train")
+    train_dataset = MultimodalData(audio_dir=args.train_audio_dir, video_dir=args.train_video_dir, split="train")
     print("Loading validation data...")
-    val_dataset = MultimodalData(audio_dir=args.audio_dir, video_dir=args.vid_dir, split="val")
+    val_dataset = MultimodalData(audio_dir=args.val_audio_dir, video_dir=args.val_video_dir, split="val")
+    #why ts aint working T.T
 
     _describe_split(train_dataset, "train")
     _describe_split(val_dataset, "val")
