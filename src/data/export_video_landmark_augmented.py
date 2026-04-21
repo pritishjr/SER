@@ -69,6 +69,11 @@ def parse_args() -> argparse.Namespace:
         help="Disable stochastic geometric/jitter augmentations (temporal crop still applies).",
     )
     parser.add_argument(
+        "--force_augment",
+        action="store_true",
+        help="Force geometric/jitter augmentations even for non-train splits (overrides --disable_augmentation).",
+    )
+    parser.add_argument(
         "--seed",
         type=int,
         default=42,
@@ -113,13 +118,34 @@ def main() -> None:
         source_video_path = Path(dataset.samples[base_idx]["video_path"])
         source_stem = source_video_path.stem
 
+        # Decide whether this exported clip should be considered "augmented".
+        will_be_augmented = args.force_augment or (
+            dataset.apply_augmentation and getattr(dataset, "split", "train") == "train"
+        )
+
         name_counters[source_stem] += 1
         aug_id = name_counters[source_stem]
 
-        out_name = f"{source_stem}_aug_{aug_id:03d}.npy"
+        if will_be_augmented:
+            out_name = f"{source_stem}_aug_{aug_id:03d}.npy"
+        else:
+            out_name = f"{source_stem}.npy"
 
-        video_np = sample["video"].cpu().numpy().astype(np.float32)
-        landmarks_np = sample["landmarks"].cpu().numpy().astype(np.float32)
+        # If user requested forced augmentation on non-train splits, apply it here.
+        if args.force_augment and not (dataset.apply_augmentation and getattr(dataset, "split", "train") == "train"):
+            try:
+                # sample["video"] and sample["landmarks"] are tensors; apply the dataset's augmentor
+                video_t, lmk_t = dataset.augment(sample["video"], sample["landmarks"])
+            except Exception:
+                # Fallback to the original tensors if augment fails for any reason
+                video_t = sample["video"]
+                lmk_t = sample["landmarks"]
+        else:
+            video_t = sample["video"]
+            lmk_t = sample["landmarks"]
+
+        video_np = video_t.cpu().numpy().astype(np.float32)
+        landmarks_np = lmk_t.cpu().numpy().astype(np.float32)
         label_id = int(sample["label"].item())
 
         out_video_path = output_video_dir / out_name

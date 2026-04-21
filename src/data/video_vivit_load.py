@@ -51,10 +51,17 @@ class RAVDESSVideoLandmarkDataset(Dataset):
             )
 
         # Expanded index list for oversampling.
-        self.expanded_indices: List[int] = []
-        for sample_idx, sample in enumerate(self.samples):
-            repeat = 20 if sample["emotion_id"] == 1 else 10
-            self.expanded_indices.extend([sample_idx] * repeat)
+        # Only apply oversampling for the `train` split. For eval splits we want a
+        # single deterministic entry per source sample to avoid duplicating
+        # validation/test data.
+        if self.split == "train":
+            self.expanded_indices: List[int] = []
+            for sample_idx, sample in enumerate(self.samples):
+                repeat = 20 if sample["emotion_id"] == 1 else 10
+                self.expanded_indices.extend([sample_idx] * repeat)
+        else:
+            # One-to-one mapping for eval/test/all: each sample appears once.
+            self.expanded_indices = list(range(len(self.samples)))
 
     def _build_samples(self) -> List[Dict[str, object]]:
         video_paths = sorted(self.video_dir.glob("*.npy"))

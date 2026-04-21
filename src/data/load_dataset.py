@@ -86,16 +86,21 @@ class MultimodalData(Dataset):
         
         #split files
         train_set, val_set, test_set = [], [], []
-        
-        for f in self.filenames:
-            actor_id = int(f.split('-')[6].split('.')[0])
-            
+        for fname in self.filenames:
+            try:
+                last_part = fname.split("-")[6] #keeps the last part
+                name_without_ext = last_part.split(".")[0] #removes .npy
+                actor_str = name_without_ext.split("_")[0] #keeps the actor id.
+                actor_id = int(actor_str)
+            except (IndexError, ValueError):
+                continue
+
             if actor_id <= 20:
-                train_set.append(f)
-            elif actor_id > 20 and actor_id <= 22:
-                val_set.append(f)
+                train_set.append(fname)
+            elif actor_id <= 22:
+                val_set.append(fname)
             else:
-                test_set.append(f)
+                test_set.append(fname)
         
         if self.split == 'train':
             self.filenames = train_set
@@ -202,7 +207,7 @@ def main():
     print("--- Running Dataset Sanity Check ---")
     
     # Replace these with your actual local folder paths
-    test_audio_dir = './data/processed/audio' 
+    test_audio_dir = './data/processed/audio-npy' 
     test_video_dir = './data/processed/video'
     
     try:
@@ -222,6 +227,7 @@ def main():
             print(f"Labels:       {batch['label'].shape} --> Expects (Batch,)")
             break # Stop after the first batch
             
+        print(f"{len(test_loader)}")
     except Exception as e:
         print(f"\nCRITICAL ERROR in Dataset: {e}")
 
