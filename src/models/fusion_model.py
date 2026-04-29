@@ -34,6 +34,16 @@ class WOMaskedClassifier(nn.Module):
             nn.Linear(512, num_classes),
         )
 
+        # Initialize linear layers with small weights to reduce risk of
+        # early gradient explosion when mixing pretrained and newly
+        # initialized modules.
+        nn.init.normal_(self.mlp[0].weight, mean=0.0, std=1e-3)
+        if self.mlp[0].bias is not None:
+            nn.init.zeros_(self.mlp[0].bias)
+        nn.init.normal_(self.mlp[4].weight, mean=0.0, std=1e-3)
+        if self.mlp[4].bias is not None:
+            nn.init.zeros_(self.mlp[4].bias)
+
     def load_optimal_mask(self, mask_path: str) -> None:
         if not os.path.exists(mask_path):
             print(f"Warning: mask path does not exist: {mask_path}. Using default all-ones mask.")
