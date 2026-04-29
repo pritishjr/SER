@@ -42,8 +42,8 @@ def parse_args() -> argparse.Namespace:
 
     #hyperparameters
     parser.add_argument("--epochs", type=int, default=30, help="Number of epochs to run this invocation.")
-    parser.add_argument("--lr", type=float, default=1e-4, help="Learning rate.")
-    parser.add_argument("--batch_size", type=int, default=4, help="Batch size.")
+    parser.add_argument("--lr", type=float, default=1e-5, help="Learning rate.")
+    parser.add_argument("--batch_size", type=int, default=10, help="Batch size.")
     parser.add_argument("--weight_decay", type=float, default=1e-4, help="AdamW weight decay.")
     parser.add_argument("--accum_steps", type=int, default=1, help="Gradient accumulation steps.")
     parser.add_argument("--max_grad_norm", type=float, default=1.0, help="Gradient clipping norm.")
@@ -115,6 +115,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--wandb", action=argparse.BooleanOptionalAction, default=True, help="Enable Weights and Biases logging.")
     parser.add_argument("--wandb_project", type=str, default="multimodal-emotion-recognition", help="wandb project name.")
     parser.add_argument("--wandb_run_name", type=str, default=None, help="Optional wandb run name.")
+    parser.add_argument("--no_amp", action="store_true", help="Disable automatic mixed precision (use full precision)")
 
     return parser.parse_args()
 
@@ -214,7 +215,8 @@ def _to_device_batch(batch: Dict[str, Any]) -> Tuple[torch.Tensor, torch.Tensor,
 
 
 def _check_finite_tensor(tensor: torch.Tensor, name: str) -> None:
-    if not torch.isfinite(tensor).all():
+    # Ensure we convert the single-element tensor to a Python bool
+    if not torch.isfinite(tensor).all().item():
         raise FloatingPointError(f"Non-finite values detected in {name}")
 
 
@@ -222,7 +224,8 @@ def _debug_tensor(name: str, tensor: torch.Tensor) -> str:
     shape = tuple(tensor.shape)
     dtype = tensor.dtype
     if tensor.is_floating_point():
-        finite = bool(torch.isfinite(tensor).all().item())
+        # `.all()` returns a single-element tensor; use `.item()` to get a Python bool
+        finite = torch.isfinite(tensor).all().item()
         min_val = float(tensor.min().item())
         max_val = float(tensor.max().item())
         return f"{name}: shape={shape} dtype={dtype} finite={finite} min={min_val:.4f} max={max_val:.4f}"
@@ -372,6 +375,34 @@ def train_one_epoch(
         should_step = (step % accum_steps == 0) or (step == len(loader))
         if should_step:
             scaler.unscale_(optimizer)
+
+            # Debug: check for non-finite gradients before clipping to aid diagnosis
+            nonfinite_params = []
+            for name, param in model.named_parameters():
+                if param.grad is None:
+                    continue
+                g = param.grad.detach()
+                if not torch.isfinite(g).all():
+                    g_cpu = g.cpu()
+                    has_inf = bool(torch.isinf(g_cpu).any().item())
+                    has_nan = bool(torch.isnan(g_cpu).any().item())
+                    nonfinite_params.append((name, has_inf, has_nan, g_cpu.dtype, tuple(g_cpu.shape)))
+
+            if nonfinite_params:
+                print("Non-finite gradients detected before clip_grad_norm_:")
+                for info in nonfinite_params[:10]:
+                    print(f"  {info[0]} has_inf={info[1]} has_nan={info[2]} dtype={info[3]} shape={info[4]}")
+                # Try to sanitize gradients in-place to allow training to continue.
+                sanitized = 0
+                for name, param in model.named_parameters():
+                    if param.grad is None:
+                        continue
+                    g = param.grad
+                    if not torch.isfinite(g).all():
+                        param.grad.data = torch.nan_to_num(g, nan=0.0, posinf=1e4, neginf=-1e4)
+                        sanitized += 1
+                print(f"Sanitized non-finite gradients for {sanitized} parameters (clamped inf->1e4, nan->0).")
+
             grad_norm = clip_grad_norm_(model.parameters(), max_norm=args.max_grad_norm)
             grad_norm_value = float(grad_norm)
             if not np.isfinite(grad_norm_value):
@@ -517,7 +548,7 @@ def train(args: argparse.Namespace) -> None:
     criterion = nn.CrossEntropyLoss()
     optimizer = optim.AdamW(model.parameters(), lr=args.lr, weight_decay=args.weight_decay)
 
-    amp_enabled = DEVICE.type == "cuda"
+    amp_enabled = (DEVICE.type == "cuda") and (not getattr(args, "no_amp", False))
     scaler = GradScaler(device=DEVICE.type, enabled=amp_enabled)
 
     Path(args.save_path).parent.mkdir(parents=True, exist_ok=True)
