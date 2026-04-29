@@ -269,8 +269,8 @@ def main():
     print("--- Running Dataset Sanity Check ---")
     
     # Replace these with your actual local folder paths
-    test_audio_dir = './data/processed/audio-npy' 
-    test_video_dir = './data/processed/video-npy'
+    test_audio_dir = './data/processed/audio-hubert-npy' 
+    test_video_dir = './data/processed/video_augmented_vivit/video'
     
     try:
         # 1. Initialize the dataset
