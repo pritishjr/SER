@@ -22,6 +22,15 @@ class VideoFeatureExtractor(nn.Module):
         
         #initializing the vivit model
         self.vivit = VivitModel.from_pretrained(pretrained_model, use_safetensors=True)
+        # Ensure `image_size` in config is a (height, width) tuple. Some HF configs use an int.
+        img_size = getattr(self.vivit.config, "image_size", None)
+        if isinstance(img_size, int):
+            self.vivit.config.image_size = (img_size, img_size)
+        elif isinstance(img_size, (list, tuple)):
+            self.vivit.config.image_size = tuple(img_size)
+        else:
+            # Fallback to a reasonable default if missing
+            self.vivit.config.image_size = (224, 224)
         # Optionally enable gradient checkpointing to save activation memory
         if gradient_checkpointing:
             try:
@@ -54,6 +63,17 @@ class VideoFeatureExtractor(nn.Module):
             )
 
         #we have two outputs given for the input.
+        # Resize spatial dimensions if they don't match the model's expected image size
+        _, _, _, h, w = pixel_values.shape
+        target_h, target_w = self.vivit.config.image_size
+        if (h, w) != (target_h, target_w):
+            B, T, C, H, W = pixel_values.shape
+            pixel_values = pixel_values.view(B * T, C, H, W)
+            pixel_values = torch.nn.functional.interpolate(
+                pixel_values, size=(target_h, target_w), mode="bilinear", align_corners=False
+            )
+            pixel_values = pixel_values.view(B, T, C, target_h, target_w)
+
         outputs = self.vivit(pixel_values)
         
         #sequence/timeline: the last hidden captures this, important for the cross attention fusion of modalities.
