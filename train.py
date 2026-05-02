@@ -691,9 +691,16 @@ def train(args: argparse.Namespace) -> None:
                 )
 
             if val_metrics["accuracy"] > best_val_acc:
+                
+                lr_str1 = str(args.lr).replace('e-0', 'e-')
+                wd_str1 = str(args.weight_decay).replace('e-0', 'e-')
+                best_save_path = f"./models/best_{args.batch_size}_{final_epoch}_{lr_str1}_{wd_str1}.pth"
+                
+                Path(best_save_path).parent.mkdir(parents=True, exist_ok=True)
+                
                 best_val_acc = val_metrics["accuracy"]
                 _save_checkpoint(
-                    save_path=args.best_save_path,
+                    save_path=best_save_path,
                     epoch=epoch,
                     model=model,
                     optimizer=optimizer,
@@ -702,7 +709,7 @@ def train(args: argparse.Namespace) -> None:
                     args=args,
                     scheduler=scheduler,
                 )
-                print(f"Saved best checkpoint to {args.best_save_path} (val_acc={best_val_acc:.4f})")
+                print(f"Saved best checkpoint to {best_save_path} (val_acc={best_val_acc:.4f})")
 
             if es_enabled:
                 current_metric = val_metrics["loss"] if es_monitor == "val_loss" else val_metrics["accuracy"]
