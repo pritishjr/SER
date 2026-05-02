@@ -19,30 +19,39 @@ from .video_model import VideoFeatureExtractor
 
 
 class WOMaskedClassifier(nn.Module):
-    def __init__(self, input_dim: int = 1536, num_classes: int = 8, dropout: float = 0.4):
+    def __init__(
+        self,
+        input_dim: int = 1536,
+        num_classes: int = 8,
+        dropout: float = 0.4,
+        hidden_dims: tuple[int, ...] = (768, 256),
+    ):
         super().__init__()
         self.input_dim = input_dim
 
         # Defaults to all ones so masking is a no-op unless a mask is loaded.
         self.register_buffer("wo_mask", torch.ones(input_dim, dtype=torch.float32))
 
-        self.mlp = nn.Sequential(
-            nn.Linear(input_dim, 512),
-            nn.LayerNorm(512),
-            nn.ReLU(),
-            nn.Dropout(dropout),
-            nn.Linear(512, num_classes),
-        )
+        dims = (input_dim, *hidden_dims, num_classes)
+        layers = []
+        for idx in range(len(dims) - 1):
+            in_dim = dims[idx]
+            out_dim = dims[idx + 1]
+            layers.append(nn.Linear(in_dim, out_dim))
+            if idx < len(dims) - 2:
+                layers.append(nn.LayerNorm(out_dim))
+                layers.append(nn.GELU())
+                layers.append(nn.Dropout(dropout))
+        self.mlp = nn.Sequential(*layers)
 
         # Initialize linear layers with small weights to reduce risk of
         # early gradient explosion when mixing pretrained and newly
         # initialized modules.
-        nn.init.normal_(self.mlp[0].weight, mean=0.0, std=1e-3)
-        if self.mlp[0].bias is not None:
-            nn.init.zeros_(self.mlp[0].bias)
-        nn.init.normal_(self.mlp[4].weight, mean=0.0, std=1e-3)
-        if self.mlp[4].bias is not None:
-            nn.init.zeros_(self.mlp[4].bias)
+        for layer in self.mlp:
+            if isinstance(layer, nn.Linear):
+                nn.init.normal_(layer.weight, mean=0.0, std=1e-3)
+                if layer.bias is not None:
+                    nn.init.zeros_(layer.bias)
 
     def load_optimal_mask(self, mask_path: str) -> None:
         if not os.path.exists(mask_path):
