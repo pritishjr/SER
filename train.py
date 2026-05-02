@@ -730,17 +730,33 @@ def train(args: argparse.Namespace) -> None:
             if DEVICE.type == "cuda":
                 torch.cuda.empty_cache()
 
+        lr_str = str(args.lr).replace('e-0', 'e-')
+        wd_str = str(args.weight_decay).replace('e-0', 'e-')
+        final_save_path = f"./models/final_{args.batch_size}_{final_epoch}_{lr_str}_{wd_str}.pth"
+        
+        Path(final_save_path).parent.mkdir(parents=True, exist_ok=True)
+        # torch.save(
+        #     {
+        #         "epoch": final_epoch,
+        #         "model_state_dict": model.state_dict(),
+        #         "optimizer_state_dict": optimizer.state_dict(),
+        #         "scheduler_state_dict": scheduler.state_dict() if scheduler is not None else None,
+        #         "best_val_accuracy": best_val_acc,
+        #         "args": vars(args),
+        #     },
+        #     final_save_path,
+        # )
         _save_checkpoint(
-            save_path=args.save_path,
-            epoch=final_epoch,
+            save_path=final_save_path,
+            epoch = final_epoch,
             model=model,
             optimizer=optimizer,
             best_val_accuracy=best_val_acc,
             val_accuracy=val_metrics["accuracy"],
             args=args,
-            scheduler=scheduler,
+            scheduler=scheduler
         )
-        print(f"Training complete. Final checkpoint saved to {args.save_path}")
+        print(f"TRAINING COMPLETE. Saved final checkpoint to {final_save_path}")
 
     finally:
         if wandb_enabled:
