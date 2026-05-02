@@ -42,25 +42,25 @@ def parse_args():
     parser.add_argument(
         "--val_vid_dir",
         type = str, 
-        default='./data/processed/val_vid_landmarks/video',
+        default='./data/processed/val_vivit_landmarks/video',
         help="Directory for the val video+landmark files."
     )
     parser.add_argument(
         "--val_landmarks_dir",
         type = str, 
-        default='./data/processed/val_vid_landmarks/landmarks',
+        default='./data/processed/val_vivit_landmarks/landmarks',
         help="Directory for the val video+landmark files."
     )
     parser.add_argument(
         "--test_vid_dir",
         type = str, 
-        default='./data/processed/test_vid_landmarks/video',
+        default='./data/processed/test_vivit_landmarks/video',
         help="Directory for the test video+landmark files."
     )
     parser.add_argument(
         "--test_landmarks_dir",
         type = str, 
-        default='./data/processed/test_vid_landmarks/landmarks',
+        default='./data/processed/test_vivit_landmarks/landmarks',
         help="Directory for the test video+landmark files."
     )
     parser.add_argument(
@@ -70,10 +70,11 @@ def parse_args():
         help = "Split for the extracted files into phases. here - training."
     )
     
+    #hyperparameters:
     parser.add_argument(
         "--epochs",
         type=int,
-        default=35,
+        default=30,
         help="Number of training epochs."
     )
     parser.add_argument(
