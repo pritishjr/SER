@@ -1,45 +1,81 @@
-#does not output any image but saves.
-import torch
-import pandas as pd
-
-import matplotlib
-# matplotlib.use('Qt5Agg')
-from plot_settings import global_plot_settings
-
-import matplotlib.pyplot as plt
-
-import librosa
+import argparse
 from pathlib import Path
+import numpy as np
+import matplotlib.pyplot as plt
+import seaborn as sns
+from sklearn.manifold import TSNE
 
+# RAVDESS standard emotion mapping (0-indexed based on your Dataset class)
+EMOTION_MAP = {
+    0: "Neutral",
+    1: "Calm",
+    2: "Happy",
+    3: "Sad",
+    4: "Angry",
+    5: "Fearful",
+    6: "Disgust",
+    7: "Surprised"
+}
 
-# #path handling using pathlib: make paths absolute relative to this script
-# repo_root = Path(__file__).resolve().parents[2]
-
-# raw_audio_dir = repo_root / "data/raw/RAVDESS-speech-audio"
-# raw_video_dir = repo_root / "data/raw/RAVDESS-speech-video"
-# speech_audio_files = list(raw_audio_dir.glob("*.wav"))
-
-# #Example of an audio file in the RAVDESS dataset (resolved absolute path):
-# example_audio_path = raw_audio_dir / "Actor_03" / "03-01-03-02-02-02-03.wav"
-
-# #current working directory:
-# # print(f"cwd: {Path.cwd()}")
-# # print(f"resolved example_audio_path: {example_audio_path}")
-
-# if example_audio_path.exists():
-#     #loading the sample: tuple (signal array, native sampling rate)
-#     array, sampling_rate = librosa.load(example_audio_path, sr=None)
+def visualize_tsne(embeddings_path: Path, labels_path: Path, output_path: Path, split: str):
+    print(f"Loading {split} embeddings from {embeddings_path}...")
     
-#     #using waveshow to visualize the signal:
-#     plt.figure(figsize=(10, 4))
-#     librosa.display.waveshow(array, sr=sampling_rate)
-#     # plt.show()
-#     #does not show because the gui-backend is 'headless' and not 'Agg' and there
+    try:
+        embeddings = np.load(embeddings_path)
+        labels = np.load(labels_path)
+    except FileNotFoundError:
+        print(f"Error: Could not find files at {embeddings_path.parent}.")
+        print("Make sure your embedding extraction script has finished running!")
+        return
+
+    print(f"Loaded embeddings shape: {embeddings.shape}")
     
-#     #saving the file in our repo: (uncomment)
-#     # plt.savefig("waveform_example_output.png", dpi=300)
-#     # plt.close()
+    print("Running t-SNE dimensionality reduction (this might take a minute)...")
     
-# else:
-#     print("Audio file not found.")
+    # Perplexity=30 is standard
+    tsne = TSNE(n_components=2, random_state=42, perplexity=30, max_iter=1000)
+    embeddings_2d = tsne.fit_transform(embeddings)
+
+    # Map the integer labels (0-7) to string names for the legend
+    emotion_labels = [EMOTION_MAP[int(label)] for label in labels]
+
+    print("Generating scatter plot...")
+    plt.figure(figsize=(12, 10))
     
+    sns.scatterplot(
+        x=embeddings_2d[:, 0],
+        y=embeddings_2d[:, 1],
+        hue=emotion_labels,
+        palette="tab10",
+        s=60,
+        alpha=0.8,
+        hue_order=list(EMOTION_MAP.values())
+    )
+
+    plt.title(f"Latent Space t-SNE Visualization: {split.capitalize()} Embeddings", fontsize=16, fontweight='bold')
+    plt.xlabel("t-SNE Dimension 1", fontsize=12)
+    plt.ylabel("t-SNE Dimension 2", fontsize=12)
+    
+    # Move the legend outside the plot so it doesn't cover data points
+    plt.legend(title="Emotions", bbox_to_anchor=(1.02, 1), loc='upper left', borderaxespad=0)
+    plt.grid(True, linestyle='--', alpha=0.3)
+    plt.tight_layout()
+
+    # Save the high-resolution image
+    plt.savefig(output_path, dpi=300, bbox_inches='tight')
+    print(f"Visualization successfully saved to: {output_path}")
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description="Visualize extracted multimodal embeddings using t-SNE.")
+    parser.add_argument("--data-dir", type=str, default="./data/interim/fusion_embeddings", help="Directory containing the .npy files")
+    parser.add_argument("--split", type=str, default="train", choices=["train", "val", "test"], help="Which split to visualize")
+    parser.add_argument("--output", type=str, default="tsne_visualization.png", help="Output filename for the plot")
+    
+    args = parser.parse_args()
+    
+    data_dir = Path(args.data_dir)
+    emb_file = data_dir / f"{args.split}_embeddings.npy"
+    lbl_file = data_dir / f"{args.split}_labels.npy"
+    out_file = Path(args.output)
+    
+    visualize_tsne(emb_file, lbl_file, out_file, args.split)
