@@ -5,6 +5,7 @@ video_landmark_dataset.py module.
 
 from __future__ import annotations
 from typing import List, DefaultDict, Dict, Tuple, Iterable, Optional, Sequence
+import csv
 
 import os
 from pathlib import Path
@@ -34,11 +35,13 @@ class RAVDESSVideoLandmarkDataset(Dataset):
         split: str = "train",
         clip_len: int = 32,
         apply_augmentation: bool = True,
+        manifest_path: Optional[str] = None,
     ) -> None:
         super().__init__()
 
         self.video_dir = Path(video_dir)
         self.landmark_dir = Path(landmark_dir)
+        self.manifest_path = Path(manifest_path) if manifest_path else None
         self.split = split.lower()
         self.clip_len = clip_len
         self.apply_augmentation = apply_augmentation
@@ -57,13 +60,19 @@ class RAVDESSVideoLandmarkDataset(Dataset):
         if self.split == "train":
             self.expanded_indices: List[int] = []
             for sample_idx, sample in enumerate(self.samples):
-                repeat = 20 if sample["emotion_id"] == 1 else 10
+                repeat = 20 if sample["label_id"] == 0 else 10
                 self.expanded_indices.extend([sample_idx] * repeat)
         else:
             # One-to-one mapping for eval/test/all: each sample appears once.
             self.expanded_indices = list(range(len(self.samples)))
 
     def _build_samples(self) -> List[Dict[str, object]]:
+        manifest_path = self._resolve_manifest_path()
+        if manifest_path is not None:
+            samples = self._build_samples_from_manifest(manifest_path)
+            if samples:
+                return samples
+
         video_paths = sorted(self.video_dir.glob("*.npy"))
 
         samples: List[Dict[str, object]] = []
@@ -93,8 +102,68 @@ class RAVDESSVideoLandmarkDataset(Dataset):
                     "video_path": video_path,
                     "landmark_path": landmark_path,
                     "emotion_id": emotion_id,
+                    "label_id": emotion_id - 1,
                 }
             )
+
+        return samples
+
+    def _resolve_manifest_path(self) -> Optional[Path]:
+        if self.manifest_path is not None:
+            return self.manifest_path if self.manifest_path.exists() else None
+        candidate = self.video_dir.parent / "manifest.csv"
+        if candidate.exists():
+            return candidate
+        return None
+
+    def _build_samples_from_manifest(self, manifest_path: Path) -> List[Dict[str, object]]:
+        samples: List[Dict[str, object]] = []
+
+        with manifest_path.open("r", newline="", encoding="utf-8") as f:
+            reader = csv.DictReader(f)
+            for row in reader:
+                video_path_str = row.get("video_aug_path") or row.get("video_path") or row.get("video")
+                landmark_path_str = row.get("landmark_aug_path") or row.get("landmark_path") or row.get("landmarks")
+                if not video_path_str or not landmark_path_str:
+                    continue
+
+                video_path = Path(video_path_str)
+                landmark_path = Path(landmark_path_str)
+                if not video_path.exists() or not landmark_path.exists():
+                    continue
+
+                stem = video_path.stem
+                base_stem = stem.split("_aug_", 1)[0]
+                parts = base_stem.split("-")
+                if len(parts) < 7:
+                    continue
+
+                try:
+                    emotion_id = int(parts[2])
+                    actor_id = int(parts[6])
+                except ValueError:
+                    continue
+
+                if not self._keep_for_split(actor_id):
+                    continue
+
+                label_id_str = row.get("label_id")
+                if label_id_str is not None and label_id_str != "":
+                    try:
+                        label_id = int(label_id_str)
+                    except ValueError:
+                        label_id = emotion_id - 1
+                else:
+                    label_id = emotion_id - 1
+
+                samples.append(
+                    {
+                        "video_path": video_path,
+                        "landmark_path": landmark_path,
+                        "emotion_id": emotion_id,
+                        "label_id": label_id,
+                    }
+                )
 
         return samples
 
@@ -128,7 +197,7 @@ class RAVDESSVideoLandmarkDataset(Dataset):
         if self.apply_augmentation and self.split == "train":
             video, landmarks = self.augment(video, landmarks)
 
-        label = torch.tensor(int(sample["emotion_id"]) - 1, dtype=torch.long)
+        label = torch.tensor(int(sample["label_id"]), dtype=torch.long)
 
         return {
             "video": video,
