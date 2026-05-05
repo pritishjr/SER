@@ -90,8 +90,12 @@ def parse_args() -> argparse.Namespace:
         help="Minimum change to qualify as improvement for early stopping.",
     )
 
-    parser.add_argument("--save_path", type=str, default="./models/base_model.pth", help="Path to save final checkpoint.")
-    parser.add_argument("--best_save_path", type=str, default="./models/base_model_best.pth", help="Path to save best validation checkpoint.")
+    parser.add_argument(
+        "--save_path",
+        type=str,
+        default=None,
+        help="Optional explicit path for the final .pth checkpoint. If omitted, a hyperparameter-based filename is used.",
+    )
     parser.add_argument("--load_path", type=str, default=None, help="Path to load pre-trained checkpoint/state_dict.")
     
     parser.add_argument(
@@ -177,6 +181,32 @@ def validate_args(args: argparse.Namespace) -> None:
         raise ValueError(f"num_workers must be >= 0, got {args.num_workers}")
     if args.freeze_audio_layers < 0 or args.freeze_video_layers < 0:
         raise ValueError("freeze layer counts must be >= 0")
+    if args.save_path is not None and not args.save_path.strip():
+        raise ValueError("save_path cannot be an empty string")
+
+
+def _compact_float(value: float) -> str:
+    return format(value, ".6g").replace(".", "p").replace("e-0", "e-")
+
+
+def _build_run_name(args: argparse.Namespace) -> str:
+    mask_tag = "maskon" if args.use_mask else "maskoff"
+    amp_tag = "fp32" if args.no_amp else "amp"
+    return (
+        f"fusion_bs{args.batch_size}_ep{args.epochs}_lr{_compact_float(args.lr)}_"
+        f"wd{_compact_float(args.weight_decay)}_acc{args.accum_steps}_"
+        f"{args.lr_scheduler}_{mask_tag}_{amp_tag}_seed{args.seed}"
+    )
+
+
+def _resolve_final_save_path(args: argparse.Namespace, run_name: str, final_epoch: int) -> Path:
+    if args.save_path is None:
+        return Path("./models") / f"{run_name}_finalep{final_epoch}.pth"
+
+    explicit_path = Path(args.save_path)
+    if explicit_path.suffix.lower() != ".pth":
+        explicit_path = explicit_path.with_suffix(".pth")
+    return explicit_path
 
 
 def set_seed(seed: int, deterministic: bool = False) -> None:
@@ -361,14 +391,14 @@ def _save_checkpoint(
     torch.save(payload, save_path)
 
 
-def _init_wandb(args: argparse.Namespace) -> bool:
+def _init_wandb(args: argparse.Namespace, run_name: str) -> bool:
     if not args.wandb:
         return False
     if wandb is None:
         raise ImportError("wandb is not installed. Install it or run with --no-wandb")
 
-    run_name = args.wandb_run_name or f"fusion_lr{args.lr}_bs{args.batch_size}"
-    wandb.init(project=args.wandb_project, name=run_name, config=vars(args))
+    wandb_name = args.wandb_run_name or run_name
+    wandb.init(project=args.wandb_project, name=wandb_name, config=vars(args))
     return True
 
 
@@ -536,6 +566,8 @@ def train(args: argparse.Namespace) -> None:
         f"epochs={args.epochs}, batch_size={args.batch_size}, lr={args.lr}, "
         f"accum_steps={args.accum_steps}, amp={(DEVICE.type == 'cuda')}"
     )
+    run_name = _build_run_name(args)
+    print(f"Run name: {run_name}")
 
     _validate_data_dirs(args.train_audio_dir, args.train_video_dir)
     _validate_data_dirs(args.val_audio_dir, args.val_video_dir)
@@ -610,9 +642,6 @@ def train(args: argparse.Namespace) -> None:
     amp_enabled = (DEVICE.type == "cuda") and (not getattr(args, "no_amp", False))
     scaler = GradScaler(device=DEVICE.type, enabled=amp_enabled)
 
-    Path(args.save_path).parent.mkdir(parents=True, exist_ok=True)
-    Path(args.best_save_path).parent.mkdir(parents=True, exist_ok=True)
-
     start_epoch = 0
     best_val_acc = float("-inf")
     if args.load_path:
@@ -628,7 +657,7 @@ def train(args: argparse.Namespace) -> None:
 
     wandb_enabled = False
     try:
-        wandb_enabled = _init_wandb(args)
+        wandb_enabled = _init_wandb(args, run_name=run_name)
 
         print("Beginning training loop...")
         final_epoch = start_epoch
@@ -690,26 +719,7 @@ def train(args: argparse.Namespace) -> None:
                     }
                 )
 
-            if val_metrics["accuracy"] > best_val_acc:
-                
-                lr_str1 = str(args.lr).replace('e-0', 'e-')
-                wd_str1 = str(args.weight_decay).replace('e-0', 'e-')
-                best_save_path = f"./models/best_{args.batch_size}_{final_epoch}_{lr_str1}_{wd_str1}.pth"
-                
-                Path(best_save_path).parent.mkdir(parents=True, exist_ok=True)
-                
-                best_val_acc = val_metrics["accuracy"]
-                _save_checkpoint(
-                    save_path=best_save_path,
-                    epoch=epoch,
-                    model=model,
-                    optimizer=optimizer,
-                    best_val_accuracy=best_val_acc,
-                    val_accuracy=val_metrics["accuracy"],
-                    args=args,
-                    scheduler=scheduler,
-                )
-                print(f"Saved best checkpoint to {best_save_path} (val_acc={best_val_acc:.4f})")
+            best_val_acc = max(best_val_acc, float(val_metrics["accuracy"]))
 
             if es_enabled:
                 current_metric = val_metrics["loss"] if es_monitor == "val_loss" else val_metrics["accuracy"]
@@ -737,24 +747,10 @@ def train(args: argparse.Namespace) -> None:
             if DEVICE.type == "cuda":
                 torch.cuda.empty_cache()
 
-        lr_str = str(args.lr).replace('e-0', 'e-')
-        wd_str = str(args.weight_decay).replace('e-0', 'e-')
-        final_save_path = f"./models/final_{args.batch_size}_{final_epoch}_{lr_str}_{wd_str}.pth"
-        
-        Path(final_save_path).parent.mkdir(parents=True, exist_ok=True)
-        # torch.save(
-        #     {
-        #         "epoch": final_epoch,
-        #         "model_state_dict": model.state_dict(),
-        #         "optimizer_state_dict": optimizer.state_dict(),
-        #         "scheduler_state_dict": scheduler.state_dict() if scheduler is not None else None,
-        #         "best_val_accuracy": best_val_acc,
-        #         "args": vars(args),
-        #     },
-        #     final_save_path,
-        # )
+        final_save_path = _resolve_final_save_path(args, run_name=run_name, final_epoch=final_epoch)
+        final_save_path.parent.mkdir(parents=True, exist_ok=True)
         _save_checkpoint(
-            save_path=final_save_path,
+            save_path=str(final_save_path),
             epoch = final_epoch,
             model=model,
             optimizer=optimizer,
