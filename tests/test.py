@@ -54,6 +54,40 @@ class ClassificationHead(nn.Module):
         return x
 
 
+class MaskedMLPHead(nn.Module):
+    """Masked MLP head used by the fusion model classifier."""
+
+    def __init__(
+        self,
+        embedding_dim: int,
+        hidden_dims: tuple[int, ...],
+        dropout_rate: float,
+        num_classes: int = NUM_CLASSES,
+    ) -> None:
+        super().__init__()
+        self.input_dim = embedding_dim
+        self.register_buffer("wo_mask", torch.ones(embedding_dim, dtype=torch.float32))
+
+        dims = (embedding_dim, *hidden_dims, num_classes)
+        layers: list[nn.Module] = []
+        for idx in range(len(dims) - 1):
+            in_dim = dims[idx]
+            out_dim = dims[idx + 1]
+            layers.append(nn.Linear(in_dim, out_dim))
+            if idx < len(dims) - 2:
+                layers.append(nn.LayerNorm(out_dim))
+                layers.append(nn.GELU())
+                layers.append(nn.Dropout(dropout_rate))
+        self.mlp = nn.Sequential(*layers)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        if x.ndim != 2 or x.size(-1) != self.input_dim:
+            raise ValueError(
+                f"Expected classifier input shape (B, {self.input_dim}), got {tuple(x.shape)}"
+            )
+        return self.mlp(x * self.wo_mask)
+
+
 def parse_args() -> argparse.Namespace:
     """Parse command-line arguments for evaluation."""
     parser = argparse.ArgumentParser(
@@ -63,21 +97,21 @@ def parse_args() -> argparse.Namespace:
         )
     )
     parser.add_argument(
-        "--embeddings-path",
+        "--embeddings_path",
         type=Path,
-        default=Path("test_embeddings.npy"),
+        default=Path("data/interim/fusion_embeddings/test_embeddings.npy"),
         help="Path to test embeddings .npy file with shape [N, embedding_dim].",
     )
     parser.add_argument(
-        "--labels-path",
+        "--labels_path",
         type=Path,
-        default=Path("test_labels.npy"),
+        default=Path("data/interim/fusion_embeddings/test_labels.npy"),
         help="Path to test labels .npy file with shape [N].",
     )
     parser.add_argument(
         "--weights-path",
         type=Path,
-        default=Path("optimal_head.pth"),
+        default=Path("models/final_30_21_8e-6_0.001.pth"),
         help="Path to saved classification-head state dict (.pth).",
     )
     parser.add_argument(
@@ -107,7 +141,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--batch-size",
         type=int,
-        default=256,
+        default=2,
         help="Batch size for evaluation.",
     )
     parser.add_argument(
@@ -130,7 +164,7 @@ def parse_args() -> argparse.Namespace:
         help="Output path for confusion matrix image.",
     )
     parser.add_argument(
-        "--use-mask",
+        "--use_mask",
         action=argparse.BooleanOptionalAction,
         default=False,
         help="Apply a WO feature mask to embeddings before inference.",
@@ -138,7 +172,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--mask-path",
         type=Path,
-        default=Path("optimal_wo_mask.npy"),
+        default=Path("./masks/optimal_wo_mask.npy"),
         help="Path to WO mask .npy file (used when --use-mask is enabled).",
     )
     return parser.parse_args()
@@ -267,10 +301,10 @@ def extract_state_dict(weights_path: Path) -> dict[str, torch.Tensor]:
     return normalized
 
 
-def normalize_head_keys(
+def normalize_simple_head_keys(
     state_dict: dict[str, torch.Tensor],
-) -> dict[str, torch.Tensor]:
-    """Normalize key naming so different save styles can still be loaded."""
+) -> dict[str, torch.Tensor] | None:
+    """Normalize key naming for the two-layer ClassificationHead."""
     expected = {"fc1.weight", "fc1.bias", "fc2.weight", "fc2.bias"}
     if expected.issubset(state_dict.keys()):
         return {
@@ -296,14 +330,51 @@ def normalize_head_keys(
                 "fc2.bias": state_dict[fc2_b],
             }
 
+    return None
+
+
+def normalize_masked_mlp_keys(
+    state_dict: dict[str, torch.Tensor],
+) -> dict[str, torch.Tensor] | None:
+    """Extract classifier-only keys for fusion checkpoints."""
+    direct_has_mlp = "mlp.0.weight" in state_dict
+    prefixed_has_mlp = "classifier.mlp.0.weight" in state_dict
+    if not direct_has_mlp and not prefixed_has_mlp:
+        return None
+
+    normalized: dict[str, torch.Tensor] = {}
+    for key, value in state_dict.items():
+        if key == "wo_mask" or key.startswith("mlp."):
+            normalized[key] = value
+        elif key == "classifier.wo_mask" or key.startswith("classifier.mlp."):
+            normalized[key[len("classifier."):]] = value
+
+    if "mlp.0.weight" not in normalized:
+        return None
+    return normalized
+
+
+def normalize_head_state(
+    state_dict: dict[str, torch.Tensor],
+) -> tuple[str, dict[str, torch.Tensor]]:
+    """Normalize keys and detect supported head architecture."""
+    simple_state = normalize_simple_head_keys(state_dict)
+    if simple_state is not None:
+        return "simple", simple_state
+
+    masked_mlp_state = normalize_masked_mlp_keys(state_dict)
+    if masked_mlp_state is not None:
+        return "masked_mlp", masked_mlp_state
+
     raise KeyError(
-        "Could not find expected head parameters. Required either keys "
-        "{fc1.weight, fc1.bias, fc2.weight, fc2.bias} or equivalent "
-        "sequential keys like {0.weight, 0.bias, 3.weight, 3.bias}."
+        "Could not find supported classifier parameters. Supported formats are "
+        "{fc1.weight, fc1.bias, fc2.weight, fc2.bias}, equivalent sequential "
+        "two-layer keys ({0.weight, 0.bias, 3.weight, 3.bias}), or fusion "
+        "classifier keys ({classifier.mlp.*} / {mlp.*})."
     )
 
 
-def infer_model_dims(
+def infer_simple_model_dims(
     normalized_head_state: dict[str, torch.Tensor],
     data_embedding_dim: int,
     cli_embedding_dim: int | None,
@@ -347,6 +418,74 @@ def infer_model_dims(
         )
 
     return embedding_dim, hidden_dim
+
+
+def infer_masked_mlp_dims(
+    masked_mlp_state: dict[str, torch.Tensor],
+    data_embedding_dim: int,
+    cli_embedding_dim: int | None,
+    cli_hidden_dim: int | None,
+) -> tuple[int, tuple[int, ...]]:
+    """Infer dimensions for fusion-style masked MLP classifier."""
+    linear_layers: list[tuple[int, torch.Tensor]] = []
+    for key, weight in masked_mlp_state.items():
+        if not key.startswith("mlp.") or not key.endswith(".weight"):
+            continue
+        if weight.ndim != 2:
+            continue
+        parts = key.split(".")
+        if len(parts) != 3:
+            continue
+        try:
+            layer_idx = int(parts[1])
+        except ValueError:
+            continue
+        linear_layers.append((layer_idx, weight))
+
+    if len(linear_layers) < 2:
+        raise ValueError("Fusion classifier checkpoint does not contain enough linear layers.")
+
+    linear_layers.sort(key=lambda item: item[0])
+    inferred_embedding_dim = int(linear_layers[0][1].shape[1])
+    inferred_hidden_dims = tuple(int(weight.shape[0]) for _, weight in linear_layers[:-1])
+    inferred_output_dim = int(linear_layers[-1][1].shape[0])
+
+    for idx in range(len(linear_layers) - 1):
+        current_out = int(linear_layers[idx][1].shape[0])
+        next_in = int(linear_layers[idx + 1][1].shape[1])
+        if current_out != next_in:
+            raise ValueError("Inconsistent fusion classifier dimensions across linear layers.")
+
+    if inferred_output_dim != NUM_CLASSES:
+        raise ValueError(
+            f"Final layer output dim must be {NUM_CLASSES}, got {inferred_output_dim}."
+        )
+
+    embedding_dim = cli_embedding_dim or inferred_embedding_dim
+    if embedding_dim != data_embedding_dim:
+        raise ValueError(
+            f"Embedding dimension mismatch: embeddings have {data_embedding_dim}, "
+            f"but requested model uses {embedding_dim}."
+        )
+    if embedding_dim != inferred_embedding_dim:
+        raise ValueError(
+            f"Embedding dimension mismatch with checkpoint: checkpoint expects "
+            f"{inferred_embedding_dim}, but requested {embedding_dim}."
+        )
+
+    if cli_hidden_dim is not None:
+        if len(inferred_hidden_dims) != 1:
+            raise ValueError(
+                "--hidden-dim override is only supported for two-layer heads. "
+                "Omit it for fusion checkpoints and let dimensions be inferred."
+            )
+        if cli_hidden_dim != inferred_hidden_dims[0]:
+            raise ValueError(
+                f"Hidden dimension mismatch with checkpoint: checkpoint expects "
+                f"{inferred_hidden_dims[0]}, but requested {cli_hidden_dim}."
+            )
+
+    return embedding_dim, inferred_hidden_dims
 
 
 @torch.inference_mode()
@@ -433,7 +572,13 @@ def main() -> None:
     """Entry point for model evaluation."""
     args = parse_args()
     try:
-        from sklearn.metrics import classification_report, confusion_matrix
+        from sklearn.metrics import (
+            classification_report,
+            confusion_matrix,
+            f1_score,
+            precision_score,
+            recall_score,
+        )
     except ImportError as exc:
         raise ImportError(
             "scikit-learn is required for evaluation metrics. "
@@ -468,21 +613,36 @@ def main() -> None:
         print(f"Applied WO mask: {active_features}/{embeddings_tensor.shape[1]} active features.")
 
     raw_state = extract_state_dict(args.weights_path)
-    head_state = normalize_head_keys(raw_state)
-    embedding_dim, hidden_dim = infer_model_dims(
-        normalized_head_state=head_state,
-        data_embedding_dim=int(embeddings_tensor.shape[1]),
-        cli_embedding_dim=args.embedding_dim,
-        cli_hidden_dim=args.hidden_dim,
-    )
-
-    model = ClassificationHead(
-        embedding_dim=embedding_dim,
-        hidden_dim=hidden_dim,
-        dropout_rate=args.dropout_rate,
-        num_classes=NUM_CLASSES,
-    ).to(device)
-    model.load_state_dict(head_state, strict=True)
+    head_arch, head_state = normalize_head_state(raw_state)
+    if head_arch == "simple":
+        embedding_dim, hidden_dim = infer_simple_model_dims(
+            normalized_head_state=head_state,
+            data_embedding_dim=int(embeddings_tensor.shape[1]),
+            cli_embedding_dim=args.embedding_dim,
+            cli_hidden_dim=args.hidden_dim,
+        )
+        model: nn.Module = ClassificationHead(
+            embedding_dim=embedding_dim,
+            hidden_dim=hidden_dim,
+            dropout_rate=args.dropout_rate,
+            num_classes=NUM_CLASSES,
+        ).to(device)
+        model.load_state_dict(head_state, strict=True)
+    else:
+        embedding_dim, hidden_dims = infer_masked_mlp_dims(
+            masked_mlp_state=head_state,
+            data_embedding_dim=int(embeddings_tensor.shape[1]),
+            cli_embedding_dim=args.embedding_dim,
+            cli_hidden_dim=args.hidden_dim,
+        )
+        model = MaskedMLPHead(
+            embedding_dim=embedding_dim,
+            hidden_dims=hidden_dims,
+            dropout_rate=args.dropout_rate,
+            num_classes=NUM_CLASSES,
+        ).to(device)
+        model.load_state_dict(head_state, strict=True)
+        model.wo_mask.fill_(1.0)
 
     dataset = TensorDataset(embeddings_tensor, labels_tensor)
     dataloader = DataLoader(
@@ -510,6 +670,30 @@ def main() -> None:
             digits=4,
             zero_division=0,
         )
+    )
+    macro_precision = precision_score(
+        labels_np,
+        predictions,
+        average="macro",
+        zero_division=0,
+    )
+    macro_recall = recall_score(
+        labels_np,
+        predictions,
+        average="macro",
+        zero_division=0,
+    )
+    macro_f1 = f1_score(
+        labels_np,
+        predictions,
+        average="macro",
+        zero_division=0,
+    )
+    print(
+        "Macro metrics: "
+        f"Precision={macro_precision:.4f}, "
+        f"Recall={macro_recall:.4f}, "
+        f"F1={macro_f1:.4f}"
     )
 
     cm = confusion_matrix(labels_np, predictions, labels=list(range(NUM_CLASSES)))
