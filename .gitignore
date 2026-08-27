@@ -2,7 +2,6 @@ data/raw/
 data/processed/
 data/interim/
 settings.json
-test.py
 
 /notebooks/
 
@@ -24,3 +23,5 @@ wandb
 references
 
 .codex
+
+/masks

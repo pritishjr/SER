@@ -42,14 +42,60 @@ def parse_args() -> argparse.Namespace:
 
     #hyperparameters
     parser.add_argument("--epochs", type=int, default=30, help="Number of epochs to run this invocation.")
-    parser.add_argument("--lr", type=float, default=1e-4, help="Learning rate.")
-    parser.add_argument("--batch_size", type=int, default=4, help="Batch size.")
+    parser.add_argument("--lr", type=float, default=1e-5, help="Learning rate.")
+    parser.add_argument("--batch_size", type=int, default=10, help="Batch size.")
     parser.add_argument("--weight_decay", type=float, default=1e-4, help="AdamW weight decay.")
     parser.add_argument("--accum_steps", type=int, default=1, help="Gradient accumulation steps.")
     parser.add_argument("--max_grad_norm", type=float, default=1.0, help="Gradient clipping norm.")
 
-    parser.add_argument("--save_path", type=str, default="./models/base_model.pth", help="Path to save final checkpoint.")
-    parser.add_argument("--best_save_path", type=str, default="./models/base_model_best.pth", help="Path to save best validation checkpoint.")
+    # learning rate scheduler
+    parser.add_argument(
+        "--lr_scheduler",
+        type=str,
+        default="cosine",
+        choices=["none", "step", "cosine", "reduce_on_plateau"],
+        help="Learning rate scheduler to use.",
+    )
+    parser.add_argument("--step_size", type=int, default=5, help="Step size (epochs) for StepLR scheduler.")
+    parser.add_argument("--gamma", type=float, default=0.5, help="Gamma (multiplicative factor) for StepLR.")
+    parser.add_argument(
+        "--T_max",
+        type=int,
+        default=None,
+        help="T_max (in epochs) for CosineAnnealingLR. Defaults to num epochs if None.",
+    )
+    parser.add_argument("--patience", type=int, default=2, help="Patience (epochs) for ReduceLROnPlateau.")
+    parser.add_argument("--factor", type=float, default=0.5, help="Factor for ReduceLROnPlateau (lr *= factor).")
+    parser.add_argument("--min_lr", type=float, default=1e-8, help="Minimum learning rate for ReduceLROnPlateau.")
+
+    # early stopping
+    parser.add_argument(
+        "--early_stopping",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Enable early stopping based on validation metric.",
+    )
+    parser.add_argument(
+        "--es_monitor",
+        type=str,
+        default="val_loss",
+        choices=["val_loss", "val_acc"],
+        help="Which metric to monitor for early stopping.",
+    )
+    parser.add_argument("--es_patience", type=int, default=5, help="Early stopping patience in epochs.")
+    parser.add_argument(
+        "--es_min_delta",
+        type=float,
+        default=1e-4,
+        help="Minimum change to qualify as improvement for early stopping.",
+    )
+
+    parser.add_argument(
+        "--save_path",
+        type=str,
+        default=None,
+        help="Optional explicit path for the final .pth checkpoint. If omitted, a hyperparameter-based filename is used.",
+    )
     parser.add_argument("--load_path", type=str, default=None, help="Path to load pre-trained checkpoint/state_dict.")
     
     parser.add_argument(
@@ -115,6 +161,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--wandb", action=argparse.BooleanOptionalAction, default=True, help="Enable Weights and Biases logging.")
     parser.add_argument("--wandb_project", type=str, default="multimodal-emotion-recognition", help="wandb project name.")
     parser.add_argument("--wandb_run_name", type=str, default=None, help="Optional wandb run name.")
+    parser.add_argument("--no_amp", action="store_true", help="Disable automatic mixed precision (use full precision)")
 
     return parser.parse_args()
 
@@ -134,6 +181,32 @@ def validate_args(args: argparse.Namespace) -> None:
         raise ValueError(f"num_workers must be >= 0, got {args.num_workers}")
     if args.freeze_audio_layers < 0 or args.freeze_video_layers < 0:
         raise ValueError("freeze layer counts must be >= 0")
+    if args.save_path is not None and not args.save_path.strip():
+        raise ValueError("save_path cannot be an empty string")
+
+
+def _compact_float(value: float) -> str:
+    return format(value, ".6g").replace(".", "p").replace("e-0", "e-")
+
+
+def _build_run_name(args: argparse.Namespace) -> str:
+    mask_tag = "maskon" if args.use_mask else "maskoff"
+    amp_tag = "fp32" if args.no_amp else "amp"
+    return (
+        f"fusion_bs{args.batch_size}_ep{args.epochs}_lr{_compact_float(args.lr)}_"
+        f"wd{_compact_float(args.weight_decay)}_acc{args.accum_steps}_"
+        f"{args.lr_scheduler}_{mask_tag}_{amp_tag}_seed{args.seed}"
+    )
+
+
+def _resolve_final_save_path(args: argparse.Namespace, run_name: str, final_epoch: int) -> Path:
+    if args.save_path is None:
+        return Path("./models") / f"{run_name}_finalep{final_epoch}.pth"
+
+    explicit_path = Path(args.save_path)
+    if explicit_path.suffix.lower() != ".pth":
+        explicit_path = explicit_path.with_suffix(".pth")
+    return explicit_path
 
 
 def set_seed(seed: int, deterministic: bool = False) -> None:
@@ -214,7 +287,8 @@ def _to_device_batch(batch: Dict[str, Any]) -> Tuple[torch.Tensor, torch.Tensor,
 
 
 def _check_finite_tensor(tensor: torch.Tensor, name: str) -> None:
-    if not torch.isfinite(tensor).all():
+    # Ensure we convert the single-element tensor to a Python bool
+    if not torch.isfinite(tensor).all().item():
         raise FloatingPointError(f"Non-finite values detected in {name}")
 
 
@@ -222,7 +296,8 @@ def _debug_tensor(name: str, tensor: torch.Tensor) -> str:
     shape = tuple(tensor.shape)
     dtype = tensor.dtype
     if tensor.is_floating_point():
-        finite = bool(torch.isfinite(tensor).all().item())
+        # `.all()` returns a single-element tensor; use `.item()` to get a Python bool
+        finite = torch.isfinite(tensor).all().item()
         min_val = float(tensor.min().item())
         max_val = float(tensor.max().item())
         return f"{name}: shape={shape} dtype={dtype} finite={finite} min={min_val:.4f} max={max_val:.4f}"
@@ -302,11 +377,13 @@ def _save_checkpoint(
     best_val_accuracy: float,
     val_accuracy: float,
     args: argparse.Namespace,
+    scheduler: Optional[optim.lr_scheduler._LRScheduler] = None,
 ) -> None:
     payload = {
         "epoch": epoch,
         "model_state_dict": model.state_dict(),
         "optimizer_state_dict": optimizer.state_dict(),
+        "scheduler_state_dict": scheduler.state_dict() if scheduler is not None else None,
         "best_val_accuracy": best_val_accuracy,
         "val_accuracy": val_accuracy,
         "args": vars(args),
@@ -314,14 +391,14 @@ def _save_checkpoint(
     torch.save(payload, save_path)
 
 
-def _init_wandb(args: argparse.Namespace) -> bool:
+def _init_wandb(args: argparse.Namespace, run_name: str) -> bool:
     if not args.wandb:
         return False
     if wandb is None:
         raise ImportError("wandb is not installed. Install it or run with --no-wandb")
 
-    run_name = args.wandb_run_name or f"fusion_lr{args.lr}_bs{args.batch_size}"
-    wandb.init(project=args.wandb_project, name=run_name, config=vars(args))
+    wandb_name = args.wandb_run_name or run_name
+    wandb.init(project=args.wandb_project, name=wandb_name, config=vars(args))
     return True
 
 
@@ -372,6 +449,34 @@ def train_one_epoch(
         should_step = (step % accum_steps == 0) or (step == len(loader))
         if should_step:
             scaler.unscale_(optimizer)
+
+            # Debug: check for non-finite gradients before clipping to aid diagnosis
+            nonfinite_params = []
+            for name, param in model.named_parameters():
+                if param.grad is None:
+                    continue
+                g = param.grad.detach()
+                if not torch.isfinite(g).all():
+                    g_cpu = g.cpu()
+                    has_inf = bool(torch.isinf(g_cpu).any().item())
+                    has_nan = bool(torch.isnan(g_cpu).any().item())
+                    nonfinite_params.append((name, has_inf, has_nan, g_cpu.dtype, tuple(g_cpu.shape)))
+
+            if nonfinite_params:
+                print("Non-finite gradients detected before clip_grad_norm_:")
+                for info in nonfinite_params[:10]:
+                    print(f"  {info[0]} has_inf={info[1]} has_nan={info[2]} dtype={info[3]} shape={info[4]}")
+                # Try to sanitize gradients in-place to allow training to continue.
+                sanitized = 0
+                for name, param in model.named_parameters():
+                    if param.grad is None:
+                        continue
+                    g = param.grad
+                    if not torch.isfinite(g).all():
+                        param.grad.data = torch.nan_to_num(g, nan=0.0, posinf=1e4, neginf=-1e4)
+                        sanitized += 1
+                print(f"Sanitized non-finite gradients for {sanitized} parameters (clamped inf->1e4, nan->0).")
+
             grad_norm = clip_grad_norm_(model.parameters(), max_norm=args.max_grad_norm)
             grad_norm_value = float(grad_norm)
             if not np.isfinite(grad_norm_value):
@@ -461,6 +566,8 @@ def train(args: argparse.Namespace) -> None:
         f"epochs={args.epochs}, batch_size={args.batch_size}, lr={args.lr}, "
         f"accum_steps={args.accum_steps}, amp={(DEVICE.type == 'cuda')}"
     )
+    run_name = _build_run_name(args)
+    print(f"Run name: {run_name}")
 
     _validate_data_dirs(args.train_audio_dir, args.train_video_dir)
     _validate_data_dirs(args.val_audio_dir, args.val_video_dir)
@@ -517,11 +624,23 @@ def train(args: argparse.Namespace) -> None:
     criterion = nn.CrossEntropyLoss()
     optimizer = optim.AdamW(model.parameters(), lr=args.lr, weight_decay=args.weight_decay)
 
-    amp_enabled = DEVICE.type == "cuda"
-    scaler = GradScaler(device=DEVICE.type, enabled=amp_enabled)
+    scheduler = None
+    if args.lr_scheduler == "step":
+        scheduler = optim.lr_scheduler.StepLR(optimizer, step_size=args.step_size, gamma=args.gamma)
+    elif args.lr_scheduler == "cosine":
+        t_max = args.T_max if args.T_max is not None else args.epochs
+        scheduler = optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=t_max)
+    elif args.lr_scheduler == "reduce_on_plateau":
+        scheduler = optim.lr_scheduler.ReduceLROnPlateau(
+            optimizer,
+            mode="min",
+            factor=args.factor,
+            patience=args.patience,
+            min_lr=args.min_lr,
+        )
 
-    Path(args.save_path).parent.mkdir(parents=True, exist_ok=True)
-    Path(args.best_save_path).parent.mkdir(parents=True, exist_ok=True)
+    amp_enabled = (DEVICE.type == "cuda") and (not getattr(args, "no_amp", False))
+    scaler = GradScaler(device=DEVICE.type, enabled=amp_enabled)
 
     start_epoch = 0
     best_val_acc = float("-inf")
@@ -538,10 +657,17 @@ def train(args: argparse.Namespace) -> None:
 
     wandb_enabled = False
     try:
-        wandb_enabled = _init_wandb(args)
+        wandb_enabled = _init_wandb(args, run_name=run_name)
 
         print("Beginning training loop...")
         final_epoch = start_epoch
+        es_enabled = args.early_stopping
+        es_monitor = args.es_monitor
+        es_patience = args.es_patience
+        es_min_delta = args.es_min_delta
+        es_best = float("inf") if es_monitor == "val_loss" else float("-inf")
+        es_counter = 0
+
         for epoch in range(start_epoch + 1, start_epoch + args.epochs + 1):
             final_epoch = epoch
 
@@ -574,6 +700,12 @@ def train(args: argparse.Namespace) -> None:
                 f"grad_norm={train_metrics['grad_norm']:.4f}"
             )
 
+            if scheduler is not None:
+                if args.lr_scheduler == "reduce_on_plateau":
+                    scheduler.step(val_metrics["loss"])
+                else:
+                    scheduler.step()
+
             if wandb_enabled:
                 wandb.log(
                     {
@@ -587,32 +719,47 @@ def train(args: argparse.Namespace) -> None:
                     }
                 )
 
-            if val_metrics["accuracy"] > best_val_acc:
-                best_val_acc = val_metrics["accuracy"]
-                _save_checkpoint(
-                    save_path=args.best_save_path,
-                    epoch=epoch,
-                    model=model,
-                    optimizer=optimizer,
-                    best_val_accuracy=best_val_acc,
-                    val_accuracy=val_metrics["accuracy"],
-                    args=args,
-                )
-                print(f"Saved best checkpoint to {args.best_save_path} (val_acc={best_val_acc:.4f})")
+            best_val_acc = max(best_val_acc, float(val_metrics["accuracy"]))
+
+            if es_enabled:
+                current_metric = val_metrics["loss"] if es_monitor == "val_loss" else val_metrics["accuracy"]
+                improved = False
+                if es_monitor == "val_loss":
+                    if current_metric < es_best - es_min_delta:
+                        improved = True
+                else:
+                    if current_metric > es_best + es_min_delta:
+                        improved = True
+
+                if improved:
+                    es_best = current_metric
+                    es_counter = 0
+                else:
+                    es_counter += 1
+
+                if wandb_enabled:
+                    wandb.log({"early_stopping/counter": es_counter, "early_stopping/best": es_best})
+
+                if es_counter >= es_patience:
+                    print(f"Early stopping triggered (no improvement in {es_patience} epochs).")
+                    break
 
             if DEVICE.type == "cuda":
                 torch.cuda.empty_cache()
 
+        final_save_path = _resolve_final_save_path(args, run_name=run_name, final_epoch=final_epoch)
+        final_save_path.parent.mkdir(parents=True, exist_ok=True)
         _save_checkpoint(
-            save_path=args.save_path,
-            epoch=final_epoch,
+            save_path=str(final_save_path),
+            epoch = final_epoch,
             model=model,
             optimizer=optimizer,
             best_val_accuracy=best_val_acc,
             val_accuracy=val_metrics["accuracy"],
             args=args,
+            scheduler=scheduler
         )
-        print(f"Training complete. Final checkpoint saved to {args.save_path}")
+        print(f"TRAINING COMPLETE. Saved final checkpoint to {final_save_path}")
 
     finally:
         if wandb_enabled:

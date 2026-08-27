@@ -1,55 +1,60 @@
-<!--
-Tip: Keep this README focused on setup + usage. Put longer notes in `references/`.
--->
+# Speech Emotion Recognition (SER)
 
-# Multimodal Emotion Recognition (Audio + Video)
+Production-oriented repository for training and evaluating **speech emotion recognition** models using:
 
-Train a multimodal emotion classifier on **RAVDESS-style** samples by fusing:
+- **Audio-only** learning (HuBERT backbone)
+- **Video-only** learning (ViViT backbone + landmark-aware data pipeline)
+- **Multimodal fusion** (bi-directional cross-attention over audio/video embeddings)
 
-- **Audio** embeddings from **HuBERT** (`facebook/hubert-base-ls960`)
-- **Video** embeddings from **ViViT** (`google/vivit-b-16x2-kinetics400`)
-- A **bi-directional cross-attention** fusion layer (`src/models/fusion_model.py`)
+This project is designed for experiment reproducibility and operational reliability (argument validation, checkpointing, mixed precision, gradient clipping, early stopping, and optional Weights & Biases tracking).
 
-## Repository Layout
+---
 
-- `src/data/load_dataset.py`: dataset + augmentations + `collate_fn` (pads audio and builds an attention mask)
-- `src/models/audio_model.py`: HuBERT feature extractor
-- `src/models/video_model.py`: ViViT feature extractor
-- `src/models/fusion_model.py`: cross-attention fusion classifier
-- `environment.yml` / `requirements.txt`: environment snapshots
+## 1) Architecture Overview
 
-## Prerequisites
+### Audio branch
+- Backbone: `facebook/hubert-base-ls960` (HuBERT)
+- Input: variable-length waveform `.npy`
+- Output: 768-d pooled embedding
 
-- Linux/macOS recommended (Windows should work via WSL)
-- Python 3.10+ (this repo’s exported environment uses Python 3.11)
-- (Optional) NVIDIA GPU + CUDA if you want GPU training
+### Video branch
+- Backbone: `google/vivit-b-16x2-kinetics400` (ViViT)
+- Input: video clips stored as `.npy` (common layouts normalized automatically)
+- Output: 768-d pooled embedding
 
-Notes:
-- First run will download Hugging Face pretrained weights (HuBERT/ViViT) into your local cache (`~/.cache/huggingface/`).
-- This project uses `wandb` for experiment tracking; you can disable it via `WANDB_MODE=disabled`.
+### Fusion branch
+- Audio and video sequences are exchanged through **bi-directional cross-attention**
+- Pooled features are concatenated (1536-d) and classified into emotion classes
 
-## Installation
+Core implementation:
+- `src/models/audio_model.py`
+- `src/models/video_model.py`
+- `src/models/fusion_model.py`
 
-### Option A (Recommended): Conda environment
+---
 
-Create the environment from the exported YAML:
+## 2) Repository Structure
 
+- `train.py` - multimodal fusion training entrypoint
+- `train_audio.py` - audio-only HuBERT training
+- `train_video.py` - video-only ViViT training
+- `tests/test_audio.py` - audio checkpoint evaluation (including optional SNR robustness sweeps)
+- `src/data/` - dataset loaders, preprocessing, augmentation, export utilities
+- `src/models/` - backbone wrappers and fusion/classification models
+- `config.py` - runtime device/Hugging Face token bootstrap
+- `environment.yml` / `requirements.txt` - environment definitions
+
+---
+
+## 3) Environment Setup
+
+### Recommended (Conda)
 ```bash
 conda env create -f environment.yml
 conda activate iopenv
 ```
 
-If you edit dependencies and want to re-export:
-
-```bash
-conda env export --no-builds > environment.yml
-```
-
-### Option B: venv + pip (best-effort)
-
-The current `requirements.txt` may include machine-specific entries (e.g., local `file://...` wheels from an export),
-so treat this route as “best-effort”:
-
+### Alternative (venv + pip)
 ```bash
 python -m venv .venv
 source .venv/bin/activate
@@ -57,88 +62,119 @@ python -m pip install --upgrade pip
 pip install -r requirements.txt
 ```
 
-If `torch/torchaudio/torchvision` fail to install via `requirements.txt`, install PyTorch first using the official
-PyTorch selector for your OS/CUDA, then re-run the command above for the remaining deps.
+> Note: first execution downloads HuBERT/ViViT weights from Hugging Face.
 
-## Data Format
+---
 
-The dataloader expects **paired `.npy` files** in two folders with the **same filename**:
+## 4) Runtime Configuration
 
+Create a local `.env` file (not committed) when needed:
+
+```env
+GPU_ID=0
+HF_TOKEN=your_huggingface_token
 ```
-data/processed/audio/<sample_id>.npy
-data/processed/video/<sample_id>.npy
+
+- `GPU_ID` sets `CUDA_VISIBLE_DEVICES` in `config.py`
+- `HF_TOKEN` is optional but recommended for authenticated model downloads
+
+Disable Weights & Biases either with CLI flags (`--no-wandb`) or:
+
+```bash
+export WANDB_MODE=disabled
 ```
 
-### Filenames (RAVDESS convention)
+---
 
-Filenames are parsed like:
+## 5) Data Contract
+
+The training stack expects preprocessed `.npy` assets under `data/processed/`.
+
+### Filename convention
+RAVDESS-style names are expected, e.g.:
 
 `01-01-03-01-02-02-19.npy`
 
-Where the 3rd field (`03`) is the **emotion** label and the last field (`19`) is the **actor id**.
-Labels are converted from `1..8` to `0..7` in `src/data/load_dataset.py`.
+- field 3 (`03`) -> emotion ID
+- field 7 (`19`) -> actor ID
 
-### Train/Val/Test split
+### Split policy (actor-based)
+Used across loaders:
+- `actor_id <= 20` -> train
+- `21 <= actor_id <= 22` -> validation
+- `actor_id > 22` -> test
 
-The dataset splits by actor id in `src/data/load_dataset.py`:
+### Default training directories
+- Audio train: `./data/processed/audio-hubert-npy`
+- Audio val: `./data/processed/audio-npy`
+- Video train: `./data/processed/video_augmented_vivit/video`
+- Video val: `./data/processed/val_vivit_npy/video`
 
-- `actor_id <= 21` → train
-- `22..23` → val
-- `24` → test
+For video-only training, corresponding landmark directories are also required.
 
-### Tensor shapes
+---
 
-- Audio: 1D waveform stored as `.npy` (variable length allowed; it is padded per-batch in `collate_fn`)
-- Video: `.npy` with frames shaped like `(T, H, W, C)`; it is transposed to `(T, C, H, W)` and resized to `224x224`
+## 6) Training Workflows
 
-## Usage
-
-### Dataset sanity check
-
-Runs a quick batch-load to validate shapes and padding logic:
-
+### Multimodal fusion
 ```bash
-python src/data/load_dataset.py
+python train.py \
+  --epochs 30 \
+  --batch_size 10 \
+  --lr 1e-5
 ```
 
-### Training
-
-If you have a training entrypoint (for example `train.py`), you can run:
-
+### Audio-only (HuBERT)
 ```bash
-WANDB_MODE=disabled python train.py --epochs 30 --batch_size 4 --lr 1e-4
+python train_audio.py \
+  --epochs 20 \
+  --batch_size 4 \
+  --lr 2e-5
 ```
 
-By default, the dataloader looks for:
+### Video-only (ViViT)
+```bash
+python train_video.py \
+  --epochs 30 \
+  --batch_size 15 \
+  --lr 2e-5
+```
 
-- `--audio_dir ./data/processed/audio`
-- `--vid_dir ./data/processed/video`
+Checkpoints are saved under `models/` (or custom paths via CLI args).
 
-## Configuration & Secrets
+---
 
-- Avoid committing secrets (API keys, tokens).
-- If you use Weights & Biases, prefer exporting `WANDB_API_KEY` in your shell environment instead of committing it.
+## 7) Evaluation
 
-## Contributing
+Evaluate an audio checkpoint:
 
-Contributions are welcome—bug fixes, cleanup, training/eval scripts, docs, and experiments.
+```bash
+python tests/test_audio.py \
+  --checkpoint_path ./models/audio_hubert_best.pth \
+  --split test
+```
 
-- Create a branch from `main`
-- Keep PRs small and focused
-- Add a short description of the change + how you validated it
-- Do not commit large datasets or generated artifacts (models, caches, logs)
+Optional SNR robustness sweep:
 
-### Development checklist
+```bash
+python tests/test_audio.py \
+  --checkpoint_path ./models/audio_hubert_best.pth \
+  --compare_snr_db 0 5 10 15
+```
 
-- `python -m compileall .` (quick syntax check)
-- Run the dataset sanity check: `python src/data/load_dataset.py`
+---
 
-## Legal / “Contributing Rules”
+## 8) Engineering Notes
 
-- Only contribute code/data that you have the legal right to share.
-- If you add datasets or pretrained weights references, include the source and the applicable license/terms.
-- Don’t upload sensitive personal data or private recordings.
+- Prefer `environment.yml` for reproducible setup.
+- Keep secrets in environment variables or local `.env` only.
+- Avoid committing large artifacts (datasets, checkpoints, caches, logs).
+- For quick sanity checks, run:
+  - `python -m compileall .`
+  - `python src/data/load_dataset.py`
 
-## License
+---
 
-See `LICENCE.txt` (MIT).
+## 9) License
+
+MIT License - see `LICENCE.txt`.

@@ -2,18 +2,10 @@
 """
 Offline selective augmentation for the RAVDESS speech-audio dataset.
 
-For each input `.wav` file, this script writes:
-1. The original waveform (copied to output dir)
-2. Nine augmented variants:
-   - pitch_light
-   - pitch_heavy
-   - speed
-   - volume
-   - noise
-   - reverb
-   - micro_pitch
-   - combo_1 (speed + noise)
-   - combo_2 (pitch_light + reverb)
+Modes:
+1) Default: write original + nine augmented variants (10x total)
+2) Neutral boost: extra variants for Neutral to reach 20x total
+3) Balanced target: write exactly N files per emotion class
 """
 
 from __future__ import annotations
@@ -53,6 +45,9 @@ EMOTION_LABELS = {
 
 HIGH_AROUSAL = {"03", "05", "06", "08"}
 LOW_AROUSAL = {"01", "02", "04", "07"}
+NEUTRAL_CODE = "01"
+DEFAULT_MULTIPLIER = 10
+NEUTRAL_MULTIPLIER = 20
 
 
 def parse_args() -> argparse.Namespace:
@@ -62,7 +57,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--input_dir",
         type=str,
-        default="data/processed/audio-hubert-wav",
+        default="data/processed/audio(.wav) from av",
         help="Directory containing source .wav files (searched recursively).",
     )
     parser.add_argument(
@@ -81,6 +76,17 @@ def parse_args() -> argparse.Namespace:
         "--overwrite",
         action="store_true",
         help="Overwrite files if they already exist in output_dir.",
+    )
+    parser.add_argument(
+        "--target_per_class",
+        type=int,
+        default=None,
+        help="If set, write exactly this many files per emotion class (balanced mode).",
+    )
+    parser.add_argument(
+        "--clean_output",
+        action="store_true",
+        help="Delete existing .wav files in output_dir before writing new files.",
     )
     parser.add_argument(
         "--subtype",
@@ -156,8 +162,18 @@ def build_augmenters() -> Dict[str, Optional[Compose]]:
                 )
             ]
         ),
+        "noise_var": Compose(
+            [
+                AddGaussianSNR(
+                    min_snr_db=12.0,
+                    max_snr_db=25.0,
+                    p=1.0,
+                )
+            ]
+        ),
         "volume_high": Compose([Gain(min_gain_db=3.0, max_gain_db=3.0, p=1.0)]),
         "volume_low": Compose([Gain(min_gain_db=-3.0, max_gain_db=-3.0, p=1.0)]),
+        "gain_var": Compose([Gain(min_gain_db=-3.0, max_gain_db=3.0, p=1.0)]),
         "reverb": reverb_aug,
     }
 
@@ -204,9 +220,87 @@ def generate_augmentations(
     return {name: sanitize_audio(wave) for name, wave in outputs.items()}
 
 
+def generate_neutral_extras(
+    audio: np.ndarray,
+    sr: int,
+    augmenters: Dict[str, Optional[Compose]],
+    count: int,
+) -> Dict[str, np.ndarray]:
+    outputs: Dict[str, np.ndarray] = {}
+    if count <= 0:
+        return outputs
+
+    for idx in range(count):
+        choice = idx % 5
+        if choice == 0:
+            wave = augmenters["noise_var"](samples=audio, sample_rate=sr)
+            name = f"extra_{idx + 1:02d}_noise"
+        elif choice == 1:
+            wave = augmenters["gain_var"](samples=audio, sample_rate=sr)
+            name = f"extra_{idx + 1:02d}_volume"
+        elif choice == 2:
+            n_steps = float(np.random.uniform(-1.0, 1.0))
+            wave = apply_pitch_shift(audio, sr, n_steps)
+            name = f"extra_{idx + 1:02d}_micro_pitch"
+        elif choice == 3:
+            rate = float(np.random.uniform(0.9, 1.1))
+            wave = apply_time_stretch(audio, rate)
+            name = f"extra_{idx + 1:02d}_speed"
+        else:
+            rate = float(np.random.uniform(0.9, 1.1))
+            stretched = apply_time_stretch(audio, rate)
+            wave = augmenters["noise_var"](samples=stretched, sample_rate=sr)
+            name = f"extra_{idx + 1:02d}_combo_noise"
+
+        outputs[name] = sanitize_audio(wave)
+
+    return outputs
+
+
+def generate_random_augmentation(
+    audio: np.ndarray,
+    sr: int,
+    emotion_code: str,
+    augmenters: Dict[str, Optional[Compose]],
+    rng: np.random.Generator,
+) -> tuple[str, np.ndarray]:
+    choice = int(rng.integers(0, 6))
+    if choice == 0:
+        wave = augmenters["noise_var"](samples=audio, sample_rate=sr)
+        name = "noise"
+    elif choice == 1:
+        wave = augmenters["gain_var"](samples=audio, sample_rate=sr)
+        name = "volume"
+    elif choice == 2:
+        direction = 1.0 if emotion_code in HIGH_AROUSAL else -1.0
+        n_steps = float(rng.uniform(0.5, 2.5) * direction)
+        wave = apply_pitch_shift(audio, sr, n_steps)
+        name = "pitch"
+    elif choice == 3:
+        direction = 1.0 if emotion_code in HIGH_AROUSAL else -1.0
+        rate = 1.0 + direction * float(rng.uniform(0.05, 0.2))
+        wave = apply_time_stretch(audio, rate)
+        name = "speed"
+    elif choice == 4:
+        if augmenters.get("reverb") is not None:
+            wave = augmenters["reverb"](samples=audio, sample_rate=sr)
+        else:
+            wave = apply_subtle_echo(audio, sr)
+        name = "reverb"
+    else:
+        direction = 1.0 if emotion_code in HIGH_AROUSAL else -1.0
+        rate = 1.0 + direction * float(rng.uniform(0.05, 0.2))
+        stretched = apply_time_stretch(audio, rate)
+        wave = augmenters["noise_var"](samples=stretched, sample_rate=sr)
+        name = "combo_noise"
+
+    return name, sanitize_audio(wave)
+
+
 def main() -> None:
     args = parse_args()
     np.random.seed(args.seed)
+    rng = np.random.default_rng(args.seed)
 
     input_dir = Path(args.input_dir)
     output_dir = Path(args.output_dir)
@@ -214,6 +308,10 @@ def main() -> None:
     if not input_dir.exists():
         raise FileNotFoundError(f"Input directory does not exist: {input_dir}")
     output_dir.mkdir(parents=True, exist_ok=True)
+
+    if args.clean_output:
+        for wav_path in output_dir.rglob("*.wav"):
+            wav_path.unlink()
 
     wav_files = sorted(
         path for path in input_dir.rglob("*") if path.is_file() and path.suffix.lower() == ".wav"
@@ -225,6 +323,92 @@ def main() -> None:
     files_processed = 0
     files_skipped = 0
     files_written = 0
+    expected_total_files = 0
+
+    if args.target_per_class is not None:
+        if args.target_per_class <= 0:
+            raise ValueError("target_per_class must be > 0")
+
+        if not args.clean_output:
+            existing = list(output_dir.rglob("*.wav"))
+            if existing:
+                print(
+                    f"[warn] output_dir already has {len(existing)} wav files. "
+                    "Counts may exceed target unless you use --clean_output or a new output_dir."
+                )
+
+        by_emotion: Dict[str, list[Path]] = {k: [] for k in EMOTION_LABELS.keys()}
+        for wav_path in wav_files:
+            try:
+                code = parse_emotion_code(wav_path.name)
+            except ValueError:
+                files_skipped += 1
+                continue
+            by_emotion[code].append(wav_path)
+
+        for emotion_code, files in by_emotion.items():
+            if not files:
+                print(f"[warn] No files for emotion {emotion_code}")
+                continue
+
+            target = args.target_per_class
+            selected = list(files)
+            if len(selected) > target:
+                selected = list(rng.choice(selected, size=target, replace=False))
+                print(
+                    f"[warn] Emotion {emotion_code}: {len(files)} originals > target {target}; "
+                    "subsampling originals."
+                )
+
+            remaining = max(0, target - len(selected))
+            expected_total_files += target
+
+            if not selected:
+                continue
+
+            base_per_source = 0
+            extra = 0
+            if remaining > 0:
+                base_per_source = remaining // len(selected)
+                extra = remaining % len(selected)
+
+            for idx, wav_path in enumerate(selected):
+                try:
+                    audio, sr = librosa.load(wav_path, sr=None, mono=True)
+                except Exception as exc:
+                    files_skipped += 1
+                    print(f"[skip] {wav_path.name}: {exc}")
+                    continue
+
+                audio = sanitize_audio(audio)
+
+                original_out = output_dir / wav_path.name
+                if args.overwrite or not original_out.exists():
+                    sf.write(original_out, audio, sr, subtype=args.subtype)
+                    files_written += 1
+
+                files_processed += 1
+
+                per_source = base_per_source + (1 if idx < extra else 0)
+                for aug_idx in range(per_source):
+                    aug_name, aug_audio = generate_random_augmentation(
+                        audio,
+                        sr,
+                        emotion_code,
+                        augmenters,
+                        rng,
+                    )
+                    out_path = output_dir / f"{wav_path.stem}_bal_{aug_idx + 1:03d}_{aug_name}.wav"
+                    if args.overwrite or not out_path.exists():
+                        sf.write(out_path, aug_audio, sr, subtype=args.subtype)
+                        files_written += 1
+
+        print("\nDone.")
+        print(f"Processed files : {files_processed}")
+        print(f"Skipped files   : {files_skipped}")
+        print(f"Written files   : {files_written}")
+        print(f"Expected max files at target: {expected_total_files}")
+        return
 
     for wav_path in tqdm(wav_files, desc="Augmenting RAVDESS", unit="file"):
         try:
@@ -249,13 +433,25 @@ def main() -> None:
                 sf.write(out_path, aug_audio, sr, subtype=args.subtype)
                 files_written += 1
 
+        target_multiplier = NEUTRAL_MULTIPLIER if emotion_code == NEUTRAL_CODE else DEFAULT_MULTIPLIER
+        extra_count = max(0, target_multiplier - DEFAULT_MULTIPLIER)
+        if extra_count:
+            extras = generate_neutral_extras(audio, sr, augmenters, extra_count)
+            for aug_name, aug_audio in extras.items():
+                out_path = output_dir / f"{wav_path.stem}_{aug_name}.wav"
+                if args.overwrite or not out_path.exists():
+                    sf.write(out_path, aug_audio, sr, subtype=args.subtype)
+                    files_written += 1
+
+        expected_total_files += target_multiplier
+
         files_processed += 1
 
     print("\nDone.")
     print(f"Processed files : {files_processed}")
     print(f"Skipped files   : {files_skipped}")
     print(f"Written files   : {files_written}")
-    print(f"Expected max new files at 10x: {files_processed * 10}")
+    print(f"Expected max files at 10x/20x: {expected_total_files}")
 
 
 if __name__ == "__main__":
