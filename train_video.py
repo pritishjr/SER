@@ -17,8 +17,8 @@ from torch.utils.data import DataLoader
 from tqdm import tqdm
 
 from config import DEVICE
-from src.data import *  # imports RAVDESSVideoLandmarkDataset, collate_video_landmark_fn
-from src.models import *  # imports VideoFeatureExtractor
+from src.data import RAVDESSVideoDataset, collate_video_fn
+from src.models import VideoFeatureExtractor
 
 try:
     import wandb
@@ -37,41 +37,10 @@ def parse_args() -> argparse.Namespace:
         help="Directory with training video .npy files.",
     )
     parser.add_argument(
-        "--train_landmark_dir",
-        type=str,
-        default="./data/processed/video_augmented_vivit/landmarks",
-        help="Directory with training landmark .npy files.",
-    )
-    parser.add_argument(
         "--val_vid_dir",
         type=str,
         default="./data/processed/val_vivit_npy/video",
         help="Directory with validation video .npy files.",
-    )
-    parser.add_argument(
-        "--val_landmarks_dir",
-        type=str,
-        default="./data/processed/val_vivit_npy/landmarks",
-        help="Directory with validation landmark .npy files.",
-    )
-    parser.add_argument(
-        "--test_vid_dir",
-        type=str,
-        default="./data/processed/test_vivit_npy/video",
-        help="Directory with test video .npy files.",
-    )
-    parser.add_argument(
-        "--test_landmarks_dir",
-        type=str,
-        default="./data/processed/test_vivit_npy/landmarks",
-        help="Directory with test landmark .npy files.",
-    )
-    parser.add_argument(
-        "--split",
-        type=str,
-        default="train",
-        choices=["train", "val", "test", "all"],
-        help="Legacy argument kept for CLI compatibility.",
     )
 
     # Model/training hyperparameters
@@ -100,18 +69,18 @@ def parse_args() -> argparse.Namespace:
         help="Disable AMP. By default AMP is enabled on CUDA.",
     )
 
-    # Data behavior
+    # Data behavior (default off because train_vid_dir is already offline-augmented 10x/20x)
     parser.add_argument(
         "--train_augmentation",
         action=argparse.BooleanOptionalAction,
-        default=True,
-        help="Apply synchronized augmentations on training samples.",
+        default=False,
+        help="Apply online geometric augmentations on training samples.",
     )
     parser.add_argument(
         "--train_oversample",
         action=argparse.BooleanOptionalAction,
-        default=True,
-        help="Use built-in train oversampling in the dataset.",
+        default=False,
+        help="Apply 10x/20x online oversampling (use only on unaugmented source folders).",
     )
 
     # Model architecture
@@ -215,7 +184,8 @@ def validate_args(args: argparse.Namespace) -> None:
     _validate_positive("epochs", args.epochs)
     _validate_positive("batch_size", args.batch_size)
     _validate_positive("lr", args.lr)
-    _validate_positive("weight_decay", args.weight_decay)
+    if args.weight_decay < 0:
+        raise ValueError(f"weight_decay must be >= 0, got {args.weight_decay}")
     _validate_positive("max_grad_norm", args.max_grad_norm)
     if args.num_workers < 0:
         raise ValueError(f"num_workers must be >= 0, got {args.num_workers}")
@@ -290,13 +260,8 @@ class ViViTClassifier(nn.Module):
         return self.classifier(pooled)
 
 
-def _disable_oversampling_for_eval(dataset: Any) -> None:
-    dataset.expanded_indices = list(range(len(dataset.samples)))
-
-
 def _build_loader(
     video_dir: str,
-    landmark_dir: str,
     split: str,
     batch_size: int,
     num_workers: int,
@@ -304,28 +269,24 @@ def _build_loader(
     apply_augmentation: bool,
     oversample: bool,
     shuffle: bool,
-) -> tuple[Any, DataLoader]:
+) -> tuple[RAVDESSVideoDataset, DataLoader]:
     if not Path(video_dir).is_dir():
         raise FileNotFoundError(f"Missing directory: {video_dir}")
-    if not Path(landmark_dir).is_dir():
-        raise FileNotFoundError(f"Missing directory: {landmark_dir}")
 
-    dataset = RAVDESSVideoLandmarkDataset(
+    dataset = RAVDESSVideoDataset(
         video_dir=video_dir,
-        landmark_dir=landmark_dir,
         split=split,
         clip_len=32,
         apply_augmentation=apply_augmentation,
+        oversample=oversample,
     )
-    if not oversample:
-        _disable_oversampling_for_eval(dataset)
 
     loader = DataLoader(
         dataset,
         batch_size=batch_size,
         shuffle=shuffle,
         num_workers=num_workers,
-        collate_fn=collate_video_landmark_fn,
+        collate_fn=collate_video_fn,
         pin_memory=pin_memory,
         persistent_workers=(num_workers > 0),
     )
@@ -508,7 +469,6 @@ def train_video_model(args: argparse.Namespace) -> None:
     pin_memory = DEVICE.type == "cuda"
     train_dataset, train_loader = _build_loader(
         video_dir=args.train_vid_dir,
-        landmark_dir=args.train_landmark_dir,
         split="train",
         batch_size=args.batch_size,
         num_workers=args.num_workers,
@@ -519,7 +479,6 @@ def train_video_model(args: argparse.Namespace) -> None:
     )
     val_dataset, val_loader = _build_loader(
         video_dir=args.val_vid_dir,
-        landmark_dir=args.val_landmarks_dir,
         split="val",
         batch_size=args.batch_size,
         num_workers=args.num_workers,
@@ -662,21 +621,22 @@ def train_video_model(args: argparse.Namespace) -> None:
                 )
                 break
     finally:
-        _save_checkpoint(
-            path=Path(args.save_path),
-            epoch=last_epoch,
-            model=model,
-            optimizer=optimizer,
-            scheduler=scheduler,
-            args=args,
-            best_val_accuracy=best_val_acc,
-            metrics={
-                "val_loss": float(last_val_metrics["loss"]),
-                "val_accuracy": float(last_val_metrics["accuracy"]),
-                "best_monitor_value": float(best_monitor_value),
-            },
-        )
-        print(f"Saved final checkpoint to {args.save_path}")
+        if last_epoch > 0:
+            _save_checkpoint(
+                path=Path(args.save_path),
+                epoch=last_epoch,
+                model=model,
+                optimizer=optimizer,
+                scheduler=scheduler,
+                args=args,
+                best_val_accuracy=best_val_acc,
+                metrics={
+                    "val_loss": float(last_val_metrics["loss"]),
+                    "val_accuracy": float(last_val_metrics["accuracy"]),
+                    "best_monitor_value": float(best_monitor_value),
+                },
+            )
+            print(f"Saved final checkpoint to {args.save_path}")
         if wandb_enabled:
             wandb.finish()
 
