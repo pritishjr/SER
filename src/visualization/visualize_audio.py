@@ -9,7 +9,7 @@ SRC_ROOT = REPO_ROOT / "src"
 DATA_ROOT = SRC_ROOT / "data"
 VISUALIZATION_ROOT = SRC_ROOT / "visualization"
 
-for module_root in (DATA_ROOT, VISUALIZATION_ROOT):
+for module_root in (REPO_ROOT, DATA_ROOT, VISUALIZATION_ROOT):
     if str(module_root) not in sys.path:
         sys.path.insert(0, str(module_root))
 
@@ -28,7 +28,7 @@ DEFAULT_NOISY_AUDIO_DIR = REPO_ROOT / "data/processed/audio-test"
 DEFAULT_OUTPUT_PATH = REPO_ROOT / "reports/figures/random_test_audio_snr_comparison.png"
 DEFAULT_WAV_OUTPUT_DIR = REPO_ROOT / "reports/audio/random_test_audio_snr_comparison"
 DEFAULT_SAMPLE_RATE = 16000
-SNR_DIR_PATTERN = re.compile(r"^snr_(?P<value>-?\d+(?:\.\d+)?)db$")
+SNR_DIR_PATTERN = re.compile(r"^snr_(?P<value>(?:-|m)?\d+(?:[.p]\d+)?)db$")
 
 
 def parse_args():
@@ -108,7 +108,8 @@ def collect_snr_directories(noisy_audio_dir):
     for path in sorted(noisy_root.iterdir()):
         match = SNR_DIR_PATTERN.match(path.name)
         if path.is_dir() and match:
-            snr_dirs.append((float(match.group("value")), path))
+            raw_val = match.group("value").replace("m", "-").replace("p", ".")
+            snr_dirs.append((float(raw_val), path))
 
     if not snr_dirs:
         raise ValueError(f"No SNR directories found under: {noisy_audio_dir}")
