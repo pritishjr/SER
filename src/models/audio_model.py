@@ -11,8 +11,6 @@ output: 768-dimensional vector embedding for every time-step.
 
 import torch
 import torch.nn as nn
-from transformers import logging
-#see documentation:
 from transformers import HubertModel
 
 class HuBERTFeatureExtractor(nn.Module):
@@ -75,28 +73,4 @@ class HuBERTFeatureExtractor(nn.Module):
         if return_sequence:
             return last_hidden_state, feature_attention_mask
             
-        return pooled_output # Final Shape: (Batch, 768)    
-
-def main():
-    
-    #input shape: (batch, 1-dimensional values)
-    # input_example = torch.randn(1, 64640) #.npy
-    
-    # #load hubert model:
-    # logging.set_verbosity_info()
-    # print("Loading the HuBERT Model. This may take a while...")
-    # model = HuBERTFeatureExtractor(freeze_layers=8)
-    
-    # #passing the example for the output:
-    # output = model(input_example)
-    
-    # #checking the shape of the inputs and outputs:
-    # print(f"The shape of the input is: {input_example.shape}")
-    # print(f"The shape of the output is : {output.shape}")
-    pass
-
-if __name__ == "__main__":
-    main()
-    
-    #results:
-    #output: (1 , 768)
+        return pooled_output # Final Shape: (Batch, 768)

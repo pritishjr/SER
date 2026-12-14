@@ -13,7 +13,6 @@ if hf_token:
 import torch
 import torch.nn as nn
 from transformers import VivitModel
-from transformers import logging
 
 class VideoFeatureExtractor(nn.Module):
     
@@ -83,28 +82,3 @@ class VideoFeatureExtractor(nn.Module):
         pooled_output = outputs.pooler_output
         
         return sequence_output, pooled_output
-    
-def main():
-
-    #taking only one batch, rest the same.
-    # example = torch.randn(1, 32, 3, 224, 224)
-    
-    # #loading the vivit pretrained model:
-    # logging.set_verbosity_info()
-    # print("Loading the ViViT model.")
-    # model = VideoFeatureExtractor(freeze_layers=8)
-    
-    # print("giving output for the example.")
-    # seq_out , pool_out = model(example)
-    
-    # print(f"""
-    #       Checking the shapes:
-    #       input tensor shape (4D) : {example.shape}
-    #       seq_out shape: {seq_out.shape}
-    #       pool_out shape: {pool_out.shape}
-    #       """)
-    
-    pass
-
-if __name__ == "__main__":
-    main()
