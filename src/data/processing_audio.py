@@ -23,7 +23,7 @@ def extracting_1d(av_files_dir, target_sr=16000):
     audio_av = audio_av.to_soundarray()
     
     #converting to mono:
-    if (len(audio_av)>1):
+    if audio_av.ndim > 1:
         audio_av = np.mean(audio_av, axis=1)
         
     #resampling to 16000Hz:
@@ -42,14 +42,14 @@ def main():
     parser.add_argument(
         "--input",
         type=str,
-        default= "/data/interim/metadata.csv",
-        help = "Metadata CSV"
+        default="data/interim/metadata.csv",
+        help="Metadata CSV",
     )
     parser.add_argument(
         "--output",
         type=str,
-        default="/data/processed/audio",
-        help="Output directory where the files need to be stored."
+        default="data/processed/audio",
+        help="Output directory where the files need to be stored.",
     )
     parser.add_argument(
         "--sr",
@@ -59,10 +59,8 @@ def main():
     
     args = parser.parse_args()
     
-    #taking the output path
     output_path = Path(args.output)
-    #output_path.mkdir(parents=True, exist_ok=True) 
-    #checks if i have the output directory.
+    output_path.mkdir(parents=True, exist_ok=True)
     
     #taking the metadata
     df = pd.read_csv(args.input)
@@ -97,9 +95,10 @@ def main():
             print(f"Skipping {raw_file.name} due to error: {e}")
             processed_paths.append(None)
     
-    #saving the processed paths to the audio_df as interim data since it is not processed (not .npy files)
     audio_df["audio_processed_path"] = processed_paths
-    audio_df.to_csv("data/interim/audio_metadata.csv", index=False)
+    audio_meta_path = Path("data/interim/audio_metadata.csv")
+    audio_meta_path.parent.mkdir(parents=True, exist_ok=True)
+    audio_df.to_csv(audio_meta_path, index=False)
     
     print(f"Processing Done. Files are saved in: {args.output}")
     

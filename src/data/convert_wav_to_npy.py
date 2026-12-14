@@ -8,6 +8,7 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 
+import librosa
 import numpy as np
 import soundfile as sf
 from tqdm import tqdm
@@ -26,6 +27,12 @@ def parse_args() -> argparse.Namespace:
         type=str,
         default="data/processed/audio-hubert-npy",
         help="Directory to save .npy files.",
+    )
+    parser.add_argument(
+        "--target_sr",
+        type=int,
+        default=16000,
+        help="Target sample rate in Hz for HuBERT (resamples if input differs).",
     )
     parser.add_argument(
         "--overwrite",
@@ -66,10 +73,12 @@ def main() -> None:
             skipped += 1
             continue
 
-        waveform, _ = sf.read(wav_path, always_2d=False)
-        waveform = np.asarray(waveform)
+        waveform, sr = sf.read(wav_path, always_2d=False)
+        waveform = np.asarray(waveform, dtype=np.float32)
         if waveform.ndim == 2:
             waveform = np.mean(waveform, axis=1)
+        if sr != args.target_sr:
+            waveform = librosa.resample(waveform, orig_sr=sr, target_sr=args.target_sr)
         waveform = sanitize_audio(waveform)
         np.save(out_path, waveform.astype(np.float32))
         converted += 1

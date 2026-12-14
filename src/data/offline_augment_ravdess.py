@@ -11,6 +11,7 @@ Modes:
 from __future__ import annotations
 
 import argparse
+import sys
 from pathlib import Path
 from typing import Dict, Optional
 
@@ -18,6 +19,12 @@ import librosa
 import numpy as np
 import soundfile as sf
 from tqdm import tqdm
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from src.data.ravdess import parse_ravdess_filename
 
 try:
     from audiomentations import AddGaussianSNR, Compose, Gain
@@ -89,6 +96,12 @@ def parse_args() -> argparse.Namespace:
         help="Delete existing .wav files in output_dir before writing new files.",
     )
     parser.add_argument(
+        "--target_sr",
+        type=int,
+        default=16000,
+        help="Target sample rate in Hz when loading WAV files (HuBERT expects 16000).",
+    )
+    parser.add_argument(
         "--subtype",
         type=str,
         default="PCM_16",
@@ -98,18 +111,11 @@ def parse_args() -> argparse.Namespace:
 
 
 def parse_emotion_code(filename: str) -> str:
-    """
-    RAVDESS format: xx-xx-EE-xx-xx-xx-xx.wav
-    Emotion is the 3rd dash-separated identifier (EE).
-    """
-    stem = Path(filename).stem
-    parts = stem.split("-")
-    if len(parts) != 7:
+    """Return 2-digit RAVDESS emotion code (01..08) or raise ValueError."""
+    parsed = parse_ravdess_filename(filename)
+    if parsed is None:
         raise ValueError(f"Invalid RAVDESS filename format: {filename}")
-    emotion_code = parts[2]
-    if emotion_code not in EMOTION_LABELS:
-        raise ValueError(f"Unknown emotion code '{emotion_code}' in {filename}")
-    return emotion_code
+    return f"{parsed[1] + 1:02d}"
 
 
 def sanitize_audio(audio: np.ndarray) -> np.ndarray:
@@ -374,7 +380,7 @@ def main() -> None:
 
             for idx, wav_path in enumerate(selected):
                 try:
-                    audio, sr = librosa.load(wav_path, sr=None, mono=True)
+                    audio, sr = librosa.load(wav_path, sr=args.target_sr, mono=True)
                 except Exception as exc:
                     files_skipped += 1
                     print(f"[skip] {wav_path.name}: {exc}")
@@ -418,7 +424,7 @@ def main() -> None:
             print(f"[skip] {wav_path.name}: {exc}")
             continue
 
-        audio, sr = librosa.load(wav_path, sr=None, mono=True)
+        audio, sr = librosa.load(wav_path, sr=args.target_sr, mono=True)
         audio = sanitize_audio(audio)
 
         original_out = output_dir / wav_path.name

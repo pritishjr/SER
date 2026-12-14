@@ -12,12 +12,19 @@ python src/data/audio_testing_musan.py \
 import argparse
 import csv
 import random
+import sys
 from pathlib import Path
 
 import numpy as np
 from scipy import signal
 from scipy.io import wavfile
 from tqdm import tqdm
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from src.data.ravdess import in_split, parse_ravdess_filename
 
 try:
     import librosa
@@ -44,30 +51,12 @@ def parse_args():
 
 
 def actor_id_from_filename(filename):
-    parts = filename.split("-")
-    if len(parts) != 7:
-        return None
-    try:
-        return int(parts[6].split(".")[0])
-    except ValueError:
-        return None
+    parsed = parse_ravdess_filename(filename)
+    return parsed[2] if parsed is not None else None
 
 
 def keep_for_split(filename, split):
-    if split == "all":
-        return True
-
-    actor_id = actor_id_from_filename(filename)
-    if actor_id is None:
-        return False
-
-    if split == "train":
-        return actor_id <= 20
-    if split == "val":
-        return 21 <= actor_id <= 22
-    if split == "test":
-        return actor_id > 22
-    return False
+    return in_split(filename, split)
 
 
 def match_length(noise, target_len, rng):
@@ -223,13 +212,15 @@ def build_noisy_dataset(
             }
         )
 
-    with metadata_path.open("w", newline="") as csvfile:
-        writer = csv.DictWriter(
-            csvfile,
-            fieldnames=["clean_file", "noise_file", "snr_db", "output_file", "num_samples"],
-        )
-        writer.writeheader()
-        writer.writerows(metadata_rows)
+    # Avoid wiping existing metadata when overwrite=False skips every file.
+    if metadata_rows or not metadata_path.exists():
+        with metadata_path.open("w", newline="") as csvfile:
+            writer = csv.DictWriter(
+                csvfile,
+                fieldnames=["clean_file", "noise_file", "snr_db", "output_file", "num_samples"],
+            )
+            writer.writeheader()
+            writer.writerows(metadata_rows)
 
     summary = {
         "split": split,
