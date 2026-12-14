@@ -7,6 +7,7 @@ evaluation matches masked-head training.
 from __future__ import annotations
 
 import argparse
+import sys
 import time
 from pathlib import Path
 
@@ -14,6 +15,12 @@ import numpy as np
 import torch
 import torch.nn as nn
 from torch.utils.data import DataLoader, TensorDataset
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from src.models.fusion_model import WOMaskedClassifier
 
 
 EMOTION_NAMES = [
@@ -52,40 +59,6 @@ class ClassificationHead(nn.Module):
         x = self.dropout(x)
         x = self.fc2(x)
         return x
-
-
-class MaskedMLPHead(nn.Module):
-    """Masked MLP head used by the fusion model classifier."""
-
-    def __init__(
-        self,
-        embedding_dim: int,
-        hidden_dims: tuple[int, ...],
-        dropout_rate: float,
-        num_classes: int = NUM_CLASSES,
-    ) -> None:
-        super().__init__()
-        self.input_dim = embedding_dim
-        self.register_buffer("wo_mask", torch.ones(embedding_dim, dtype=torch.float32))
-
-        dims = (embedding_dim, *hidden_dims, num_classes)
-        layers: list[nn.Module] = []
-        for idx in range(len(dims) - 1):
-            in_dim = dims[idx]
-            out_dim = dims[idx + 1]
-            layers.append(nn.Linear(in_dim, out_dim))
-            if idx < len(dims) - 2:
-                layers.append(nn.LayerNorm(out_dim))
-                layers.append(nn.GELU())
-                layers.append(nn.Dropout(dropout_rate))
-        self.mlp = nn.Sequential(*layers)
-
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
-        if x.ndim != 2 or x.size(-1) != self.input_dim:
-            raise ValueError(
-                f"Expected classifier input shape (B, {self.input_dim}), got {tuple(x.shape)}"
-            )
-        return self.mlp(x * self.wo_mask)
 
 
 def parse_args() -> argparse.Namespace:
@@ -172,8 +145,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--mask-path",
         type=Path,
-        default=Path("./masks/optimal_wo_mask.npy"),
-        help="Path to WO mask .npy file (used when --use-mask is enabled).",
+        default=Path("./optimal_wo_mask.npy"),
+        help="Path to WO mask .npy file (used when --use_mask is enabled).",
     )
     return parser.parse_args()
 
@@ -635,14 +608,16 @@ def main() -> None:
             cli_embedding_dim=args.embedding_dim,
             cli_hidden_dim=args.hidden_dim,
         )
-        model = MaskedMLPHead(
-            embedding_dim=embedding_dim,
-            hidden_dims=hidden_dims,
-            dropout_rate=args.dropout_rate,
+        model = WOMaskedClassifier(
+            input_dim=embedding_dim,
             num_classes=NUM_CLASSES,
+            dropout=args.dropout_rate,
+            hidden_dims=hidden_dims,
         ).to(device)
         model.load_state_dict(head_state, strict=True)
-        model.wo_mask.fill_(1.0)
+        # Only bypass checkpoint's wo_mask if embeddings were already masked via --use_mask.
+        if args.use_mask:
+            model.wo_mask.fill_(1.0)
 
     dataset = TensorDataset(embeddings_tensor, labels_tensor)
     dataloader = DataLoader(

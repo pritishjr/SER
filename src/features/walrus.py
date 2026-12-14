@@ -13,14 +13,22 @@ selection/reporting to avoid leakage.
 from __future__ import annotations
 
 import argparse
+import csv
 import json
+import sys
 from pathlib import Path
 from typing import Sequence
 
 import numpy as np
 from sklearn.metrics import accuracy_score
-from sklearn.model_selection import train_test_split
+from sklearn.model_selection import GroupShuffleSplit, train_test_split
 from sklearn.neighbors import KNeighborsClassifier
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from src.data.ravdess import parse_ravdess_filename
 
 NUM_CLASSES = 8
 DEFAULT_TRAIN_EMBEDDINGS = "./data/interim/fusion_embeddings/train_embeddings.npy"
@@ -57,6 +65,12 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         type=Path,
         default=Path(DEFAULT_TRAIN_LABELS),
         help="Path to train labels .npy with shape [N].",
+    )
+    parser.add_argument(
+        "--train-metadata-path",
+        type=Path,
+        default=None,
+        help="Optional train_metadata.csv for actor-grouped holdout split (auto-detected next to train embeddings if omitted).",
     )
     parser.add_argument(
         "--val-embeddings-path",
@@ -184,6 +198,22 @@ def load_embeddings_labels(
     return np.asarray(embeddings, dtype=np.float32), np.asarray(labels, dtype=np.int64)
 
 
+def load_actor_groups(metadata_path: Path, expected_count: int) -> np.ndarray | None:
+    if not metadata_path.is_file():
+        return None
+    actor_ids: list[int] = []
+    with metadata_path.open("r", newline="", encoding="utf-8") as handle:
+        for row in csv.DictReader(handle):
+            fname = row.get("audio_filename") or row.get("filename") or ""
+            parsed = parse_ravdess_filename(fname)
+            if parsed is None:
+                return None
+            actor_ids.append(parsed[2])
+    if len(actor_ids) != expected_count:
+        return None
+    return np.asarray(actor_ids, dtype=np.int64)
+
+
 def resolve_external_val_paths(args: argparse.Namespace) -> tuple[Path, Path] | None:
     if args.use_default_val:
         return Path(DEFAULT_VAL_EMBEDDINGS), Path(DEFAULT_VAL_LABELS)
@@ -288,7 +318,7 @@ class WalrusOptimizer:
             self.fitness_cache[key] = result
             return result
 
-        knn = KNeighborsClassifier(n_neighbors=n_neighbors)
+        knn = KNeighborsClassifier(n_neighbors=n_neighbors, n_jobs=-1)
         knn.fit(x_train_masked, y_train)
         preds = knn.predict(x_val_masked)
         error_rate = 1.0 - float(accuracy_score(y_val, preds))
@@ -304,23 +334,34 @@ class WalrusOptimizer:
         embeddings: np.ndarray,
         labels: np.ndarray,
         val_fraction: float = DEFAULT_VAL_FRACTION,
+        groups: np.ndarray | None = None,
     ) -> tuple[np.ndarray, dict[str, float]]:
         if not 0.0 < val_fraction < 1.0:
             raise ValueError(f"val_fraction must be in (0, 1), got {val_fraction}")
 
-        try:
-            x_train, x_val, y_train, y_val = train_test_split(
-                embeddings,
-                labels,
-                test_size=val_fraction,
-                random_state=self.random_state,
-                stratify=labels,
+        if groups is not None and len(np.unique(groups)) >= 2:
+            splitter = GroupShuffleSplit(n_splits=1, test_size=val_fraction, random_state=self.random_state)
+            train_idx, val_idx = next(splitter.split(embeddings, labels, groups=groups))
+            x_train, x_val = embeddings[train_idx], embeddings[val_idx]
+            y_train, y_val = labels[train_idx], labels[val_idx]
+        else:
+            print(
+                "Warning: train_metadata.csv not available for actor grouping; "
+                "falling back to sample-level split (may leak augmented copies)."
             )
-        except ValueError as exc:
-            raise ValueError(
-                "Unable to perform stratified train/holdout split for optimization. "
-                "Ensure each class has at least 2 samples."
-            ) from exc
+            try:
+                x_train, x_val, y_train, y_val = train_test_split(
+                    embeddings,
+                    labels,
+                    test_size=val_fraction,
+                    random_state=self.random_state,
+                    stratify=labels,
+                )
+            except ValueError as exc:
+                raise ValueError(
+                    "Unable to perform stratified train/holdout split for optimization. "
+                    "Ensure each class has at least 2 samples."
+                ) from exc
 
         print(
             f"Initializing Walrus optimization: agents={self.num_agents}, iterations={self.max_iter}, "
@@ -414,7 +455,7 @@ def evaluate_on_external_split(
     if effective_neighbors <= 0:
         return 0.0
 
-    knn = KNeighborsClassifier(n_neighbors=effective_neighbors)
+    knn = KNeighborsClassifier(n_neighbors=effective_neighbors, n_jobs=-1)
     knn.fit(train_embeddings[:, selector], train_labels)
     preds = knn.predict(val_embeddings[:, selector])
     return float(accuracy_score(val_labels, preds))
@@ -439,6 +480,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         labels_path=args.train_labels_path,
     )
 
+    metadata_path = args.train_metadata_path or (args.train_embeddings_path.parent / "train_metadata.csv")
+    actor_groups = load_actor_groups(metadata_path, expected_count=train_embeddings.shape[0])
+
     optimizer = WalrusOptimizer(
         dim=int(train_embeddings.shape[1]),
         num_agents=args.num_agents,
@@ -456,6 +500,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         embeddings=train_embeddings,
         labels=train_labels,
         val_fraction=args.val_fraction,
+        groups=actor_groups,
     )
 
     _save_mask(mask=mask, output_path=args.output_mask_path)

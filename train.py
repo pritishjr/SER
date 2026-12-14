@@ -28,8 +28,9 @@ from torch.utils.data import DataLoader
 from tqdm import tqdm
 
 from config import DEVICE
-from src.models.fusion_model import FusionModel
 from src import MultimodalData, collate_fn
+from src.data.ravdess import parse_ravdess_filename
+from src.models.fusion_model import FusionModel
 
 try:
     import wandb
@@ -95,6 +96,12 @@ def parse_args() -> argparse.Namespace:
         type=str,
         default=None,
         help="Optional explicit path for the final .pth checkpoint. If omitted, a hyperparameter-based filename is used.",
+    )
+    parser.add_argument(
+        "--best_save_path",
+        type=str,
+        default=None,
+        help="Optional explicit path for the best validation .pth checkpoint. Defaults to ./models/<run_name>_best.pth.",
     )
     parser.add_argument("--load_path", type=str, default=None, help="Path to load pre-trained checkpoint/state_dict.")
     
@@ -183,6 +190,8 @@ def validate_args(args: argparse.Namespace) -> None:
         raise ValueError("freeze layer counts must be >= 0")
     if args.save_path is not None and not args.save_path.strip():
         raise ValueError("save_path cannot be an empty string")
+    if args.best_save_path is not None and not args.best_save_path.strip():
+        raise ValueError("best_save_path cannot be an empty string")
 
 
 def _compact_float(value: float) -> str:
@@ -221,14 +230,18 @@ def set_seed(seed: int, deterministic: bool = False) -> None:
         torch.backends.cudnn.benchmark = False
 
 
+def _resolve_best_save_path(args: argparse.Namespace, run_name: str) -> Path:
+    if args.best_save_path is None:
+        return Path("./models") / f"{run_name}_best.pth"
+    explicit_path = Path(args.best_save_path)
+    if explicit_path.suffix.lower() != ".pth":
+        explicit_path = explicit_path.with_suffix(".pth")
+    return explicit_path
+
+
 def _extract_label_from_filename(filename: str) -> Optional[int]:
-    parts = filename.split("-")
-    if len(parts) < 3:
-        return None
-    try:
-        return int(parts[2]) - 1
-    except ValueError:
-        return None
+    parsed = parse_ravdess_filename(filename)
+    return parsed[1] if parsed is not None else None
 
 
 def _describe_split(dataset: MultimodalData, split_name: str) -> None:
@@ -337,6 +350,7 @@ def _load_checkpoint(
     optimizer: optim.Optimizer,
     load_path: str,
     resume_optimizer: bool,
+    scheduler: Optional[optim.lr_scheduler._LRScheduler] = None,
 ) -> Tuple[int, float]:
     if not os.path.isfile(load_path):
         raise FileNotFoundError(f"Checkpoint path not found: {load_path}")
@@ -353,6 +367,8 @@ def _load_checkpoint(
         )
         if resume_optimizer and "optimizer_state_dict" in checkpoint:
             optimizer.load_state_dict(checkpoint["optimizer_state_dict"])
+        if resume_optimizer and scheduler is not None and checkpoint.get("scheduler_state_dict") is not None:
+            scheduler.load_state_dict(checkpoint["scheduler_state_dict"])
         print(
             f"Loaded checkpoint dict from {load_path} "
             f"(epoch={loaded_epoch}, best_val_accuracy={loaded_best_val:.4f})"
@@ -423,12 +439,16 @@ def train_one_epoch(
 
     optimizer.zero_grad(set_to_none=True)
 
+    num_batches = len(loader)
     progress = tqdm(loader, desc=f"Train [{epoch}/{total_epochs}]", leave=False)
     for step, batch in enumerate(progress, start=1):
         audio, video, attention_mask, labels = _to_device_batch(batch)
 
         if args.debug and step <= args.debug_batches:
             _debug_batch_snapshot("TRAIN", epoch, step, audio, video, attention_mask, labels)
+
+        window_start = ((step - 1) // accum_steps) * accum_steps
+        window_size = min(accum_steps, num_batches - window_start)
 
         try:
             with torch.autocast(device_type=DEVICE.type, dtype=torch.float16, enabled=amp_enabled):
@@ -438,7 +458,7 @@ def train_one_epoch(
             _check_finite_tensor(logits, "train logits")
             _check_finite_tensor(loss.detach(), "train loss")
 
-            scaled_loss = loss / accum_steps
+            scaled_loss = loss / window_size
             scaler.scale(scaled_loss).backward()
         except RuntimeError as exc:
             if "out of memory" in str(exc).lower() and DEVICE.type == "cuda":
@@ -446,42 +466,15 @@ def train_one_epoch(
                 torch.cuda.empty_cache()
             raise
 
-        should_step = (step % accum_steps == 0) or (step == len(loader))
+        should_step = (step % accum_steps == 0) or (step == num_batches)
         if should_step:
             scaler.unscale_(optimizer)
-
-            # Debug: check for non-finite gradients before clipping to aid diagnosis
-            nonfinite_params = []
-            for name, param in model.named_parameters():
-                if param.grad is None:
-                    continue
-                g = param.grad.detach()
-                if not torch.isfinite(g).all():
-                    g_cpu = g.cpu()
-                    has_inf = bool(torch.isinf(g_cpu).any().item())
-                    has_nan = bool(torch.isnan(g_cpu).any().item())
-                    nonfinite_params.append((name, has_inf, has_nan, g_cpu.dtype, tuple(g_cpu.shape)))
-
-            if nonfinite_params:
-                print("Non-finite gradients detected before clip_grad_norm_:")
-                for info in nonfinite_params[:10]:
-                    print(f"  {info[0]} has_inf={info[1]} has_nan={info[2]} dtype={info[3]} shape={info[4]}")
-                # Try to sanitize gradients in-place to allow training to continue.
-                sanitized = 0
-                for name, param in model.named_parameters():
-                    if param.grad is None:
-                        continue
-                    g = param.grad
-                    if not torch.isfinite(g).all():
-                        param.grad.data = torch.nan_to_num(g, nan=0.0, posinf=1e4, neginf=-1e4)
-                        sanitized += 1
-                print(f"Sanitized non-finite gradients for {sanitized} parameters (clamped inf->1e4, nan->0).")
-
             grad_norm = clip_grad_norm_(model.parameters(), max_norm=args.max_grad_norm)
             grad_norm_value = float(grad_norm)
-            if not np.isfinite(grad_norm_value):
-                raise FloatingPointError(f"Gradient norm became non-finite: {grad_norm_value}")
-            last_grad_norm = grad_norm_value
+            if np.isfinite(grad_norm_value):
+                last_grad_norm = grad_norm_value
+            elif not amp_enabled:
+                raise FloatingPointError(f"Non-finite gradient norm in FP32: {grad_norm_value}")
 
             scaler.step(optimizer)
             scaler.update()
@@ -560,11 +553,12 @@ def train(args: argparse.Namespace) -> None:
     if args.detect_anomaly:
         torch.autograd.set_detect_anomaly(True)
 
+    amp_enabled = (DEVICE.type == "cuda") and (not getattr(args, "no_amp", False))
     print(f"Model is being trained on: {DEVICE}")
     print(
         "Training config: "
         f"epochs={args.epochs}, batch_size={args.batch_size}, lr={args.lr}, "
-        f"accum_steps={args.accum_steps}, amp={(DEVICE.type == 'cuda')}"
+        f"accum_steps={args.accum_steps}, amp={amp_enabled}"
     )
     run_name = _build_run_name(args)
     print(f"Run name: {run_name}")
@@ -639,7 +633,6 @@ def train(args: argparse.Namespace) -> None:
             min_lr=args.min_lr,
         )
 
-    amp_enabled = (DEVICE.type == "cuda") and (not getattr(args, "no_amp", False))
     scaler = GradScaler(device=DEVICE.type, enabled=amp_enabled)
 
     start_epoch = 0
@@ -650,6 +643,7 @@ def train(args: argparse.Namespace) -> None:
             optimizer=optimizer,
             load_path=args.load_path,
             resume_optimizer=args.resume_optimizer,
+            scheduler=scheduler,
         )
         best_val_acc = max(best_val_acc, loaded_best)
         if args.resume_training:
@@ -719,10 +713,26 @@ def train(args: argparse.Namespace) -> None:
                     }
                 )
 
-            best_val_acc = max(best_val_acc, float(val_metrics["accuracy"]))
+            best_save_path = _resolve_best_save_path(args, run_name=run_name)
+            val_acc = float(val_metrics["accuracy"])
+            if val_acc > best_val_acc:
+                best_val_acc = val_acc
+                if not es_enabled:
+                    best_save_path.parent.mkdir(parents=True, exist_ok=True)
+                    _save_checkpoint(
+                        save_path=str(best_save_path),
+                        epoch=epoch,
+                        model=model,
+                        optimizer=optimizer,
+                        best_val_accuracy=best_val_acc,
+                        val_accuracy=val_acc,
+                        args=args,
+                        scheduler=scheduler,
+                    )
+                    print(f"Saved best checkpoint to {best_save_path} (val_acc={val_acc:.4f})")
 
             if es_enabled:
-                current_metric = val_metrics["loss"] if es_monitor == "val_loss" else val_metrics["accuracy"]
+                current_metric = val_metrics["loss"] if es_monitor == "val_loss" else val_acc
                 improved = False
                 if es_monitor == "val_loss":
                     if current_metric < es_best - es_min_delta:
@@ -734,6 +744,18 @@ def train(args: argparse.Namespace) -> None:
                 if improved:
                     es_best = current_metric
                     es_counter = 0
+                    best_save_path.parent.mkdir(parents=True, exist_ok=True)
+                    _save_checkpoint(
+                        save_path=str(best_save_path),
+                        epoch=epoch,
+                        model=model,
+                        optimizer=optimizer,
+                        best_val_accuracy=best_val_acc,
+                        val_accuracy=val_acc,
+                        args=args,
+                        scheduler=scheduler,
+                    )
+                    print(f"Saved best checkpoint to {best_save_path} ({es_monitor}={current_metric:.4f})")
                 else:
                     es_counter += 1
 

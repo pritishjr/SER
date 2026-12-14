@@ -6,9 +6,8 @@ runs one or more actor-based dataset splits through it in inference mode, and
 stores the resulting 1536-dimensional fusion embeddings alongside labels and
 sample metadata.
 
-The current dataset samples a random video clip from the same split for each
-audio sample, so the extracted embeddings are tied to the exact pairing chosen
-by the dataloader. Use ``--seed`` to keep that pairing reproducible.
+Audio and video clips are paired by RAVDESS recording ID (deterministic on val/test;
+use ``--seed`` to make augmented-video sampling on train reproducible).
 """
 
 from __future__ import annotations

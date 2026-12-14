@@ -3,10 +3,17 @@
 Smoke test: load MultimodalData and run a few training steps with a FakeModel.
 """
 
+import sys
+from pathlib import Path
+
 import torch
 import torch.nn as nn
 import torch.optim as optim
 from torch.utils.data import DataLoader
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
 
 from src.data.load_dataset import MultimodalData, collate_fn
 
@@ -33,9 +40,8 @@ class FakeModel(nn.Module):
         a_feat = audio.mean(dim=1, keepdim=True)  # (B,1)
         a_feat = self.audio_proj(a_feat)
 
-        # video: (B, T, C, H, W) -> mean over H,W -> (B,T,C) -> mean over T -> (B,C)
-        v = video.mean(dim=[3, 4])
-        v = v.mean(dim=1)
+        # video: (B, C, T, H, W) -> mean over T, H, W -> (B, C)
+        v = video.mean(dim=[2, 3, 4])
         v_feat = self.video_proj(v)
 
         combined = torch.cat([a_feat, v_feat], dim=1)
