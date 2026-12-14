@@ -4,14 +4,17 @@ Evaluate a saved HuBERT audio-emotion checkpoint on processed audio data.
 
 import argparse
 import csv
+import sys
 from pathlib import Path
 
 import torch
 import torch.nn as nn
 from torch.utils.data import DataLoader
 from tqdm import tqdm
-from sklearn.metrics import matthews_corrcoef
-import numpy as np
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
 
 from config import DEVICE
 from src.data.audio_testing_musan import build_noisy_dataset
@@ -219,15 +222,9 @@ def format_snr_tag(snr_db):
     return f"{snr_db:g}".replace("-", "m").replace(".", "p")
 
 
-def build_loader_for_audio_dir(test_audio_dir,train_audio_dir, val_audio_dir,split, batch_size, num_workers):
-    
-    dataset = AudioEmotionDataset(
-        val_audio_dir=val_audio_dir,
-        train_audio_dir=train_audio_dir,
-        split=split,
-        test_audio_dir=test_audio_dir
-    )
-    loader = DataLoader(
+def build_loader_for_audio_dir(audio_dir, split, batch_size, num_workers):
+    dataset = AudioEmotionDataset(audio_dir=audio_dir, split=split)
+    return DataLoader(
         dataset,
         batch_size=batch_size,
         shuffle=False,
@@ -235,7 +232,6 @@ def build_loader_for_audio_dir(test_audio_dir,train_audio_dir, val_audio_dir,spl
         collate_fn=collate_audio_fn,
         pin_memory=(DEVICE.type == "cuda"),
     )
-    return loader
 
 
 def print_snr_comparison_table(rows):
@@ -309,12 +305,10 @@ def main():
             )
 
             loader = build_loader_for_audio_dir(
-                test_audio_dir=str(snr_audio_dir),
+                audio_dir=str(snr_audio_dir),
                 split=args.split,
                 batch_size=args.batch_size,
                 num_workers=args.num_workers,
-                train_audio_dir=args.train_audio_dir,
-                val_audio_dir=args.val_audio_dir
             )
             avg_loss, metrics, confusion, predictions_log = evaluate(
                 model=model,
@@ -349,13 +343,16 @@ def main():
         maybe_save_snr_comparison(args.comparison_output_csv, comparison_rows)
         return
 
+    split_dir = {
+        "train": args.train_audio_dir,
+        "val": args.val_audio_dir,
+        "test": args.test_audio_dir,
+    }[args.split]
     loader = build_loader_for_audio_dir(
-        test_audio_dir=args.test_audio_dir,
+        audio_dir=split_dir,
         split=args.split,
         batch_size=args.batch_size,
         num_workers=args.num_workers,
-        train_audio_dir=args.train_audio_dir,
-        val_audio_dir=args.val_audio_dir
     )
     avg_loss, metrics, confusion, predictions_log = evaluate(
         model=model,
